@@ -1,6 +1,6 @@
 # F001 — Squelette du monorepo et CI
 
-- **Statut** : Validée
+- **Statut** : En cours
 - **Lot** : 0 — Fondations
 - **Dépend de** : —
 - **ADR liées** : [0002](../adr/0002-monorepo-contrats-partages.md), [0003](../adr/0003-control-plane-dotnet-execution-plane-rust.md)
@@ -22,14 +22,22 @@ Disposer d'une structure de dépôt qui compile, se teste et se vérifie automat
 
 ## Critères d'acceptation
 
-- [ ] Les commandes de `AGENTS.md` §5 et §6 passent en local sous Windows et Linux.
-- [ ] Une PR qui ne touche que `docs/` ne déclenche ni le job .NET ni le job Rust.
-- [ ] Un warning de compilation .NET ou Clippy fait échouer la CI.
-- [ ] Un test d'architecture vérifie que `Forge.Domain` ne référence aucun autre projet ni package d'infrastructure.
+- [ ] Les commandes de `AGENTS.md` §5 et §6 passent en local sous Windows et Linux. *Windows : vérifié le 2026-12-09. Linux : à constater sur le premier run CI (matrice `ubuntu-latest` + `windows-latest`).*
+- [ ] Une PR qui ne touche que `docs/` ne déclenche ni le job .NET ni le job Rust. *Assuré par les filtres `paths` des workflows ; à constater sur une première PR, le dépôt n'ayant pas encore de remote.*
+- [x] Un warning de compilation .NET ou Clippy fait échouer la CI. *`TreatWarningsAsErrors`, `RUSTFLAGS=-D warnings`, `clippy -D warnings` ; vérifié en local en injectant un warning de chaque côté.*
+- [x] Un test d'architecture vérifie que `Forge.Domain` ne référence aucun autre projet ni package d'infrastructure. *`Forge.Domain.Tests/ArchitectureTests` ; les autres couches ont aussi leur test de dépendances.*
 
 ## Hors périmètre
 
 Contrats Protobuf (F002), docker-compose (F003), toute logique métier.
+
+## Notes techniques
+
+- `global.json` (SDK .NET 10, runner de test) et `rust-toolchain.toml` (canal stable, `rustfmt` + `clippy`) sont à la **racine** : les deux outils les recherchent depuis le répertoire courant, et les commandes d'`AGENTS.md` sont lancées depuis la racine.
+- Tests .NET : xUnit v3 sur **Microsoft.Testing.Platform** (`"test": { "runner": "Microsoft.Testing.Platform" }` dans `global.json`) ; le SDK .NET 10 refuse VSTest avec xUnit v3 4.x.
+- Les tests d'architecture lisent les `.csproj` (références déclarées) et les métadonnées des assemblies compilées (références effectives) ; utilitaire partagé `control-plane/tests/Shared/ProjectDependencies.cs`.
+- Fins de ligne : `.gitattributes` force LF partout, pour que `dotnet format` et `cargo fmt` donnent le même résultat sous Windows et Linux.
+- `forge-worker-csv` gère lui-même Ctrl+C en attendant le SDK (F012) : c'est un écart temporaire à la règle « l'arrêt gracieux vit uniquement dans le SDK » d'`AGENTS.md` §6, qui disparaît quand F012 fournit `run_until_shutdown`. Seul Ctrl+C (SIGINT) est géré ; SIGTERM relève de F022.
 
 ## Questions / décisions
 

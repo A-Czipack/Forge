@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Forge.Application\Forge.Application.csproj" />
+  </ItemGroup>
+
+</Project>

@@ -17,7 +17,7 @@ Décision utilisateur : **le MVP ne livre que le worker CSV** (`csv.transform`).
 
 | ID | Feature | Statut | Dépend de |
 |---|---|---|---|
-| [F001](F001-squelette-monorepo-ci.md) | Squelette du monorepo et CI | Validée | — |
+| [F001](F001-squelette-monorepo-ci.md) | Squelette du monorepo et CI | En cours | — |
 | [F002](F002-contrats-protobuf-v1.md) | Contrats Protobuf v1 et génération de code | Validée | F001 |
 | [F003](F003-environnement-local.md) | Environnement local (docker-compose) | Validée | F001 |
 

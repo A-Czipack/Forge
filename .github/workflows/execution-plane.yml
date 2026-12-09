@@ -1,0 +1,63 @@
+name: execution-plane
+
+# Runs only when the Execution Plane, the shared contracts or the Rust tooling change
+# (a change limited to docs/ triggers nothing).
+on:
+  push:
+    branches: [main]
+    paths:
+      - "execution-plane/**"
+      - "contracts/**"
+      - "rust-toolchain.toml"
+      - ".github/workflows/execution-plane.yml"
+  pull_request:
+    paths:
+      - "execution-plane/**"
+      - "contracts/**"
+      - "rust-toolchain.toml"
+      - ".github/workflows/execution-plane.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # Any compiler warning fails the build.
+  RUSTFLAGS: "-D warnings"
+  MANIFEST: execution-plane/Cargo.toml
+
+jobs:
+  rust:
+    name: Rust (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+
+      # Toolchain and components come from rust-toolchain.toml.
+      - name: Install Rust toolchain
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: execution-plane
+
+      - name: Build
+        run: cargo build --manifest-path ${{ env.MANIFEST }} --locked
+
+      - name: Test
+        run: cargo test --manifest-path ${{ env.MANIFEST }} --locked
+
+      - name: Clippy
+        run: cargo clippy --manifest-path ${{ env.MANIFEST }} --locked --all-targets -- -D warnings
+
+      - name: Format
+        run: cargo fmt --manifest-path ${{ env.MANIFEST }} --check

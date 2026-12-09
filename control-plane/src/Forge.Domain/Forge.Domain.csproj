@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Business model only. This project must not reference any other project nor any
+    infrastructure package: enforced by Forge.Domain.Tests (ArchitectureTests).
+  -->
+
+</Project>

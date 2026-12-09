@@ -1,0 +1,19 @@
+[package]
+name = "forge-worker-csv"
+description = "Forge worker executing CSV jobs (csv.transform)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["sync", "time"] }
+
+[lints]
+workspace = true

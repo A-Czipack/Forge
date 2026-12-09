@@ -2,7 +2,7 @@
 
 Forge est un **moteur distribué d'exécution de tâches asynchrones** (jobs). Une application soumet un job, reçoit immédiatement son identifiant, puis suit son état jusqu'au résultat. Le travail est exécuté par une flotte de **workers spécialisés** ; on en ajoute de nouveaux sans modifier le moteur central.
 
-> **État du projet** : conception terminée, implémentation pas encore commencée. L'architecture, les décisions (ADR) et le backlog sont rédigés ; le code arrive feature par feature, en commençant par [F001](docs/features/F001-squelette-monorepo-ci.md).
+> **État du projet** : conception terminée, implémentation en cours. Le squelette du dépôt et la CI ([F001](docs/features/F001-squelette-monorepo-ci.md)) sont en place ; le code métier arrive feature par feature, dans l'ordre du [backlog](docs/features/README.md).
 
 ## Architecture en bref
 
@@ -65,7 +65,7 @@ docs/
   features/         backlog et spécifications fonctionnelles
 ```
 
-Seul `docs/` existe aujourd'hui ; les autres dossiers sont créés par les features du lot 0.
+`contracts/` et `deploy/` sont créés par [F002](docs/features/F002-contrats-protobuf-v1.md) et [F003](docs/features/F003-environnement-local.md).
 
 ## Prérequis
 
@@ -75,13 +75,16 @@ Seul `docs/` existe aujourd'hui ; les autres dossiers sont créés par les featu
 
 ## Commandes
 
-Disponibles une fois [F001](docs/features/F001-squelette-monorepo-ci.md) livrée :
+Depuis la racine du dépôt (les mêmes vérifications tournent en CI, voir `.github/workflows/`) :
 
 ```powershell
 dotnet build control-plane/Forge.sln
 dotnet test control-plane/Forge.sln
+dotnet format control-plane/Forge.sln --verify-no-changes
 cargo build --manifest-path execution-plane/Cargo.toml
 cargo test --manifest-path execution-plane/Cargo.toml
+cargo clippy --manifest-path execution-plane/Cargo.toml --all-targets -- -D warnings
+cargo fmt --manifest-path execution-plane/Cargo.toml --check
 ```
 
 La section « Démarrage local » (docker-compose) sera ajoutée par [F003](docs/features/F003-environnement-local.md).

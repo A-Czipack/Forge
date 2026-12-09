@@ -26,3 +26,7 @@ Persister jobs, tentatives et workers selon [data-model.md](../architecture/data
 ## Hors périmètre
 
 Requête de prise de bail (F010).
+
+## Questions / décisions
+
+- *Ouverte (relevée par F001, 2026-12-09)* : la CI .NET tourne sur `ubuntu-latest` et `windows-latest`, mais les runners Windows de GitHub Actions n'exécutent pas de conteneurs Linux. Les tests Testcontainers PostgreSQL devront être limités à Linux en CI (catégorie de test ou condition sur l'OS), ou la matrice revue.

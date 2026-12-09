@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="..\Forge.Application\Forge.Application.csproj" />
+    <ProjectReference Include="..\Forge.Domain\Forge.Domain.csproj" />
+  </ItemGroup>
+
+</Project>

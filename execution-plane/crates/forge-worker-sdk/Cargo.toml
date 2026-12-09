@@ -1,0 +1,12 @@
+[package]
+name = "forge-worker-sdk"
+description = "Common runtime shared by Forge workers."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

@@ -36,7 +36,7 @@ docs/
   features/                ← backlog et spécifications fonctionnelles
 ```
 
-Les dossiers de code n'existent pas encore : ils sont créés par les features du backlog (voir F001).
+`control-plane/` et `execution-plane/` existent depuis F001 ; `contracts/` et `deploy/` sont créés par F002 et F003. `global.json` et `rust-toolchain.toml` sont à la racine : lancer les commandes ci-dessous depuis la racine.
 
 ## 3. Méthode de travail (obligatoire)
 
@@ -63,9 +63,10 @@ Les dossiers de code n'existent pas encore : ils sont créés par les features d
 - ASP.NET Core : Minimal APIs pour le REST public, gRPC (`Grpc.AspNetCore`) pour les workers.
 - PostgreSQL via Npgsql ; EF Core pour le CRUD et les migrations, SQL explicite pour les requêtes critiques (prise de bail `FOR UPDATE SKIP LOCKED`).
 - `Forge.Domain` ne référence aucun package d'infrastructure. Les transitions d'état passent exclusivement par les méthodes du domaine.
-- Tests : xUnit ; tests d'intégration PostgreSQL avec Testcontainers.
+- Tests : xUnit v3 sur Microsoft.Testing.Platform (configuré dans `global.json`) ; tests d'intégration PostgreSQL avec Testcontainers.
+- Versions de packages centralisées dans `control-plane/Directory.Packages.props` : un `.csproj` ne porte jamais de numéro de version.
 
-Commandes (une fois F001 livrée) :
+Commandes :
 
 ```powershell
 dotnet build control-plane/Forge.sln
@@ -80,7 +81,7 @@ dotnet format control-plane/Forge.sln --verify-no-changes
 - Un worker spécialisé = un binaire qui enregistre un ou plusieurs `JobHandler` auprès de `forge-worker-sdk`. La logique de bail, heartbeat, annulation et arrêt gracieux vit **uniquement** dans le SDK.
 - Les traitements de données volumineuses sont en flux (streaming), jamais chargés entièrement en mémoire.
 
-Commandes (une fois F001 livrée) :
+Commandes :
 
 ```powershell
 cargo build --manifest-path execution-plane/Cargo.toml

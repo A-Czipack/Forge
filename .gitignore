@@ -1,0 +1,27 @@
+# --- .NET ---
+bin/
+obj/
+*.user
+*.suo
+.vs/
+TestResults/
+*.trx
+*.coverage
+coverage*.xml
+
+# --- Rust ---
+target/
+
+# --- Secrets & local config ---
+.env
+.env.*
+!.env.example
+appsettings.*.local.json
+
+# --- Editors & OS ---
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp
+.DS_Store
+Thumbs.db

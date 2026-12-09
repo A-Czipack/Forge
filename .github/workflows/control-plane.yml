@@ -1,0 +1,57 @@
+name: control-plane
+
+# Runs only when the Control Plane, the shared contracts or the .NET tooling change
+# (a change limited to docs/ triggers nothing).
+on:
+  push:
+    branches: [main]
+    paths:
+      - "control-plane/**"
+      - "contracts/**"
+      - "global.json"
+      - ".editorconfig"
+      - ".github/workflows/control-plane.yml"
+  pull_request:
+    paths:
+      - "control-plane/**"
+      - "contracts/**"
+      - "global.json"
+      - ".editorconfig"
+      - ".github/workflows/control-plane.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_NOLOGO: "true"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "true"
+
+jobs:
+  dotnet:
+    name: .NET (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+
+      # Warnings are errors (TreatWarningsAsErrors in control-plane/Directory.Build.props).
+      - name: Build
+        run: dotnet build control-plane/Forge.sln
+
+      - name: Test
+        run: dotnet test control-plane/Forge.sln --no-build
+
+      - name: Format
+        run: dotnet format control-plane/Forge.sln --verify-no-changes
