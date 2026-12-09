@@ -1,0 +1,24 @@
+[package]
+name = "forge-proto"
+description = "Client code generated from the Forge worker protocol (contracts/proto)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+prost.workspace = true
+prost-types.workspace = true
+tonic.workspace = true
+tonic-prost.workspace = true
+
+[build-dependencies]
+protox.workspace = true
+tonic-prost-build.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+tonic = { workspace = true, features = ["tls-ring", "tls-native-roots"] }
+
+[lints]
+workspace = true

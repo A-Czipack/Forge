@@ -1,0 +1,54 @@
+# Contrats partagés
+
+Source de vérité des échanges entre les composants de Forge ([ADR-0002](../docs/adr/0002-monorepo-contrats-partages.md)).
+
+| Chemin | Contenu | Consommé par |
+|---|---|---|
+| `proto/forge/v1/worker.proto` | Protocole gRPC worker ↔ Control Plane ([worker-protocol.md](../docs/architecture/worker-protocol.md)) | `Forge.Api` (serveur, `Grpc.Tools`), crate `forge-proto` (client, `tonic-prost-build` + `protox`) |
+| `openapi/` | API REST publique, générée depuis le Control Plane (F006) | applications clientes |
+
+Le code est **généré au build** des deux côtés et n'est jamais commité.
+
+## Règles d'évolution
+
+Au sein de `forge.v1` : on ajoute des champs et des RPC ; on ne renomme, ne supprime ni ne réutilise jamais un numéro de champ. Un changement incompatible crée `forge.v2` ([worker-protocol.md §4](../docs/architecture/worker-protocol.md#4-compatibilité)).
+
+## Vérifications (buf)
+
+La CI (workflow `contracts`) exécute `buf lint`, `buf format` et `buf breaking` contre le commit de base de la PR. En local, buf tourne dans son image Docker officielle, à la même version que la CI. Depuis la racine du dépôt :
+
+```powershell
+docker run --rm -v "${PWD}/contracts:/workspace" -w /workspace bufbuild/buf:1.76.0 lint
+```
+
+```powershell
+docker run --rm -v "${PWD}/contracts:/workspace" -w /workspace bufbuild/buf:1.76.0 format --diff --exit-code
+```
+
+```powershell
+docker run --rm -v "${PWD}:/workspace" -w /workspace bufbuild/buf:1.76.0 breaking contracts --against ".git#branch=main,subdir=contracts"
+```
+
+La dernière commande compare à `main` : elle échoue tant que `main` ne contient pas encore `contracts/`.
+
+## Test d'interopérabilité .NET ↔ Rust
+
+Le test `execution-plane/crates/forge-proto/tests/interop.rs` appelle `RegisterWorker` sur un `Forge.Api` démarré, en TLS ([ADR-0013](../docs/adr/0013-tls-sur-tous-les-endpoints-control-plane.md)). Il est ignoré par défaut ; la CI le lance dans le workflow `interop`. En local :
+
+1. Exporter le certificat de développement ASP.NET Core en PEM (il est créé par `dotnet dev-certs https` s'il n'existe pas) :
+
+   ```powershell
+   dotnet dev-certs https --export-path "$env:TEMP\forge-dev.pem" --format Pem
+   ```
+
+2. Démarrer le Control Plane dans un terminal séparé (il écoute sur `https://localhost:7080`) :
+
+   ```powershell
+   dotnet run --project control-plane/src/Forge.Api --launch-profile https
+   ```
+
+3. Lancer le test :
+
+   ```powershell
+   $env:FORGE_CONTROL_PLANE_URL = "https://localhost:7080"; $env:FORGE_CONTROL_PLANE_CA_CERT = "$env:TEMP\forge-dev.pem"; cargo test --manifest-path execution-plane/Cargo.toml -p forge-proto --test interop -- --ignored
+   ```

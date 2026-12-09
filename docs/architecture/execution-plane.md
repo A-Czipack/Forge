@@ -8,7 +8,7 @@ Exécuter les jobs. L'Execution Plane est une flotte de **workers spécialisés*
 
 | Crate | Type | Contenu |
 |---|---|---|
-| `forge-proto` | lib | Code généré par `tonic-build`/`prost` depuis `contracts/proto`. Aucun code écrit à la main. |
+| `forge-proto` | lib | Client gRPC généré au build par `tonic-prost-build`/`prost` depuis `contracts/proto` (compilés par `protox`, sans `protoc`). Aucun code écrit à la main hormis l'arborescence de modules. |
 | `forge-worker-sdk` | lib | Runtime : enregistrement, boucle de bail, pool de concurrence, heartbeat, annulation, arrêt gracieux, client artefacts, télémétrie. Trait `JobHandler`. |
 | `forge-worker-csv` | bin | Worker spécialisé exposant le handler `csv.transform`. |
 
@@ -106,7 +106,8 @@ Les opérations exactes du MVP sont fixées dans la fiche [F013](../features/F01
 
 | Variable | Défaut | Rôle |
 |---|---|---|
-| `FORGE_CONTROL_PLANE_URL` | — | URL gRPC du Control Plane. |
+| `FORGE_CONTROL_PLANE_URL` | — | URL gRPC du Control Plane, en `https://` ([ADR-0013](../adr/0013-tls-sur-tous-les-endpoints-control-plane.md)). |
+| `FORGE_CONTROL_PLANE_CA_CERT` | — | Chemin d'un certificat PEM à approuver en plus des racines du système (certificat de développement, PKI interne). |
 | `FORGE_WORKER_ID` | hostname + pid | Identifiant stable du worker. |
 | `FORGE_WORKER_CONCURRENCY` | nb CPU | Nombre de jobs simultanés. |
 | `FORGE_SHUTDOWN_GRACE` | `30s` | Délai d'arrêt gracieux. |

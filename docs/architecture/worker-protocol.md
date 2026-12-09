@@ -1,10 +1,10 @@
 # Protocole worker ↔ Control Plane
 
-> Esquisse. La source de vérité sera `contracts/proto/forge/v1/worker.proto` (feature [F002](../features/F002-contrats-protobuf-v1.md)).
+> La source de vérité est [`contracts/proto/forge/v1/worker.proto`](../../contracts/proto/forge/v1/worker.proto) ; l'extrait ci-dessous en donne la forme. En cas d'écart, le `.proto` fait foi.
 
 ## 1. Principes
 
-- gRPC sur HTTP/2, appels **unaires** ([ADR-0004](../adr/0004-grpc-protobuf-workers.md)). Pas de stream bidirectionnel au MVP : plus simple à équilibrer, déboguer et rendre robuste aux coupures.
+- gRPC sur HTTP/2 **chiffré par TLS**, sur le même port HTTPS que l'API REST ([ADR-0013](../adr/0013-tls-sur-tous-les-endpoints-control-plane.md)), appels **unaires** ([ADR-0004](../adr/0004-grpc-protobuf-workers.md)). Pas de stream bidirectionnel au MVP : plus simple à équilibrer, déboguer et rendre robuste aux coupures.
 - Le worker **initie** tous les appels ([ADR-0005](../adr/0005-modele-pull-avec-bail.md)).
 - Chaque opération sur un job porte le `lease_id` de la tentative : c'est le **jeton de fencing**.
 - Le contexte de trace W3C (`traceparent`) est propagé dans les métadonnées gRPC, et celui de la soumission d'origine est transmis avec le job.
@@ -108,4 +108,4 @@ message FailJobResponse {}
 
 - Package versionné `forge.v1`. Ajouts de champs et de RPC autorisés ; renommage, suppression et réutilisation de numéros interdits.
 - Un changement incompatible crée `forge.v2`, servi en parallèle de `v1` le temps de migrer les workers.
-- Contrôle automatique en CI (`buf breaking`) prévu dans F002.
+- Contrôle automatique en CI : `buf lint` et `buf breaking` contre la branche principale (workflow `contracts`). En local : voir [contracts/README.md](../../contracts/README.md).

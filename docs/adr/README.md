@@ -25,3 +25,4 @@ Chaque décision structurante de Forge est consignée ici, au format décrit dan
 | [0010](0010-observabilite-opentelemetry.md) | Observabilité avec OpenTelemetry | Accepté |
 | [0011](0011-workers-specialises-par-capacites.md) | Workers spécialisés par déclaration de capacités | Accepté |
 | [0012](0012-authentification-clients-oidc.md) | Authentification des applications clientes par OAuth2/OIDC | Accepté |
+| [0013](0013-tls-sur-tous-les-endpoints-control-plane.md) | TLS sur tous les endpoints du Control Plane | Accepté |

@@ -25,3 +25,7 @@ Lancer en une commande les dépendances nécessaires au développement et aux te
 ## Hors périmètre
 
 Collecteur OpenTelemetry et visualisation (F024), stockage S3 (F030).
+
+## Questions / décisions
+
+- *Impact de [ADR-0013](../adr/0013-tls-sur-tous-les-endpoints-control-plane.md) (2026-12-09, relevé par F002)* : le Control Plane n'écoute qu'en HTTPS. Le profil `apps` doit monter un certificat (et sa clé) dans le conteneur `Forge.Api`, le PEM correspondant dans le worker (`FORGE_CONTROL_PLANE_CA_CERT`), et la sonde `/health` doit appeler `https://`. Comment produire ce certificat (dev cert exporté, certificat auto-signé généré par un script) reste à trancher lors de la planification de F003.

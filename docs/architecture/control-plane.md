@@ -23,6 +23,8 @@ flowchart TB
 
 ## 3. Interfaces exposées
 
+Toutes les interfaces (REST, `/health`, gRPC) sont servies en **HTTPS sur un seul port**, HTTP/1.1 et HTTP/2 négociés par ALPN ; aucun endpoint en clair ([ADR-0013](../adr/0013-tls-sur-tous-les-endpoints-control-plane.md)).
+
 ### 3.1 API publique REST (applications clientes)
 
 Préfixe `/api/v1`, JSON, erreurs au format `application/problem+json` (RFC 9457). Détails dans [ADR-0008](../adr/0008-api-rest-soumission.md).

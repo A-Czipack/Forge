@@ -2,7 +2,7 @@
 
 Forge est un **moteur distribué d'exécution de tâches asynchrones** (jobs). Une application soumet un job, reçoit immédiatement son identifiant, puis suit son état jusqu'au résultat. Le travail est exécuté par une flotte de **workers spécialisés** ; on en ajoute de nouveaux sans modifier le moteur central.
 
-> **État du projet** : conception terminée, implémentation en cours. Le squelette du dépôt et la CI ([F001](docs/features/F001-squelette-monorepo-ci.md)) sont en place ; le code métier arrive feature par feature, dans l'ordre du [backlog](docs/features/README.md).
+> **État du projet** : conception terminée, implémentation en cours. Le squelette du dépôt, la CI et le contrat gRPC des workers ([F001](docs/features/F001-squelette-monorepo-ci.md), [F002](docs/features/F002-contrats-protobuf-v1.md)) sont en place ; le code métier arrive feature par feature, dans l'ordre du [backlog](docs/features/README.md).
 
 ## Architecture en bref
 
@@ -65,13 +65,13 @@ docs/
   features/         backlog et spécifications fonctionnelles
 ```
 
-`contracts/` et `deploy/` sont créés par [F002](docs/features/F002-contrats-protobuf-v1.md) et [F003](docs/features/F003-environnement-local.md).
+`deploy/` est créé par [F003](docs/features/F003-environnement-local.md).
 
 ## Prérequis
 
 - [.NET SDK 10](https://dotnet.microsoft.com/download)
 - [Rust stable](https://rustup.rs/) (édition 2024)
-- Docker (PostgreSQL local et tests d'intégration Testcontainers)
+- Docker (PostgreSQL local, tests d'intégration Testcontainers, `buf` pour les contrats)
 
 ## Commandes
 
@@ -86,6 +86,8 @@ cargo test --manifest-path execution-plane/Cargo.toml
 cargo clippy --manifest-path execution-plane/Cargo.toml --all-targets -- -D warnings
 cargo fmt --manifest-path execution-plane/Cargo.toml --check
 ```
+
+Le Control Plane écoute en HTTPS sur `https://localhost:7080` ([ADR-0013](docs/adr/0013-tls-sur-tous-les-endpoints-control-plane.md)). Vérifications des contrats (buf) et test d'interopérabilité .NET ↔ Rust : voir [contracts/README.md](contracts/README.md).
 
 La section « Démarrage local » (docker-compose) sera ajoutée par [F003](docs/features/F003-environnement-local.md).
 

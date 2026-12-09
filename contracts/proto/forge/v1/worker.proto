@@ -1,0 +1,134 @@
+// Protocol between Forge workers (Execution Plane) and the Control Plane.
+//
+// Compatibility rules (docs/architecture/worker-protocol.md §4): within forge.v1,
+// fields and RPCs may be added; never rename, remove or reuse a field number.
+syntax = "proto3";
+
+package forge.v1;
+
+import "google/protobuf/duration.proto";
+import "google/protobuf/struct.proto";
+import "google/protobuf/timestamp.proto";
+
+option csharp_namespace = "Forge.Contracts.V1";
+
+// Service called by workers. The worker initiates every call (pull model, ADR-0005).
+service WorkerService {
+  // Declares the worker and its capabilities (job types it can execute).
+  rpc RegisterWorker(RegisterWorkerRequest) returns (RegisterWorkerResponse);
+  // Long poll: returns up to max_jobs leased jobs, or none when wait_timeout elapses.
+  rpc LeaseJobs(LeaseJobsRequest) returns (LeaseJobsResponse);
+  // Extends every lease held by the worker; reports progress and receives cancellations.
+  rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
+  // Reports a successful attempt. Idempotent for a given lease_id.
+  rpc CompleteJob(CompleteJobRequest) returns (CompleteJobResponse);
+  // Reports a failed or cancelled attempt. Idempotent for a given lease_id.
+  rpc FailJob(FailJobRequest) returns (FailJobResponse);
+  // Announces that the worker stops taking jobs (graceful shutdown).
+  rpc DeregisterWorker(DeregisterWorkerRequest) returns (DeregisterWorkerResponse);
+}
+
+message RegisterWorkerRequest {
+  // Stable worker identifier (FORGE_WORKER_ID).
+  string worker_id = 1;
+  // Job types the worker can execute (capabilities), e.g. "csv.transform".
+  repeated string job_types = 2;
+  // Maximum number of jobs executed concurrently.
+  uint32 max_concurrency = 3;
+  // Version of the worker binary.
+  string version = 4;
+  // Free-form labels, e.g. zone, os.
+  map<string, string> labels = 5;
+}
+
+message RegisterWorkerResponse {
+  // Duration of a lease, e.g. 30 s.
+  google.protobuf.Duration lease_duration = 1;
+  // Expected heartbeat interval, e.g. 10 s.
+  google.protobuf.Duration heartbeat_interval = 2;
+  // Declared job types that are missing from the job type catalog.
+  repeated string unknown_job_types = 3;
+}
+
+message LeaseJobsRequest {
+  string worker_id = 1;
+  // Number of free execution slots.
+  uint32 max_jobs = 2;
+  // Long poll duration, capped by the server.
+  google.protobuf.Duration wait_timeout = 3;
+}
+
+message LeaseJobsResponse {
+  repeated LeasedJob jobs = 1;
+}
+
+// A job attempt leased to a worker.
+message LeasedJob {
+  string job_id = 1;
+  string job_type = 2;
+  // Fencing token of the attempt: required by every call about this job.
+  string lease_id = 3;
+  // Attempt number, starting at 1.
+  uint32 attempt = 4;
+  google.protobuf.Timestamp lease_expires_at = 5;
+  // Execution deadline (job timeout).
+  google.protobuf.Timestamp deadline = 6;
+  google.protobuf.Struct payload = 7;
+  // W3C trace context of the original submission (traceparent, tracestate).
+  map<string, string> trace_context = 8;
+}
+
+message HeartbeatRequest {
+  string worker_id = 1;
+  // One entry per lease currently held by the worker.
+  repeated LeaseProgress leases = 2;
+}
+
+message LeaseProgress {
+  string lease_id = 1;
+  // Progress between 0.0 and 1.0.
+  optional float progress = 2;
+  optional string message = 3;
+}
+
+message HeartbeatResponse {
+  // New expiry of the extended leases.
+  google.protobuf.Timestamp extended_until = 1;
+  // Leases whose job must be cancelled (lease_id values).
+  repeated string cancel_requested = 2;
+  // Leases that are unknown or expired: abandon the work and its result (lease_id values).
+  repeated string lost = 3;
+}
+
+message CompleteJobRequest {
+  string lease_id = 1;
+  google.protobuf.Struct result = 2;
+}
+
+message CompleteJobResponse {}
+
+message FailJobRequest {
+  string lease_id = 1;
+  FailureKind kind = 2;
+  // Stable, machine-readable error code.
+  string error_code = 3;
+  string error_message = 4;
+}
+
+enum FailureKind {
+  FAILURE_KIND_UNSPECIFIED = 0;
+  // Transient error: the Control Plane may retry the job.
+  FAILURE_KIND_RETRYABLE = 1;
+  // Definitive error (invalid payload, corrupted data): no retry.
+  FAILURE_KIND_FATAL = 2;
+  // Acknowledges a cancellation request.
+  FAILURE_KIND_CANCELLED = 3;
+}
+
+message FailJobResponse {}
+
+message DeregisterWorkerRequest {
+  string worker_id = 1;
+}
+
+message DeregisterWorkerResponse {}

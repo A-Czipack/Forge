@@ -1,6 +1,18 @@
 <Project Sdk="Microsoft.NET.Sdk.Web">
 
   <ItemGroup>
+    <PackageReference Include="Grpc.AspNetCore" />
+  </ItemGroup>
+
+  <!-- Worker protocol: generated from the shared contract (ADR-0002), never committed. -->
+  <ItemGroup>
+    <Protobuf Include="..\..\..\contracts\proto\forge\v1\worker.proto"
+              ProtoRoot="..\..\..\contracts\proto"
+              GrpcServices="Server"
+              Link="Protos\forge\v1\worker.proto" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\Forge.Application\Forge.Application.csproj" />
     <ProjectReference Include="..\Forge.Domain\Forge.Domain.csproj" />
     <ProjectReference Include="..\Forge.Infrastructure\Forge.Infrastructure.csproj" />

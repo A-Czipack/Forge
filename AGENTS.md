@@ -36,7 +36,7 @@ docs/
   features/                ← backlog et spécifications fonctionnelles
 ```
 
-`control-plane/` et `execution-plane/` existent depuis F001 ; `contracts/` et `deploy/` sont créés par F002 et F003. `global.json` et `rust-toolchain.toml` sont à la racine : lancer les commandes ci-dessous depuis la racine.
+`control-plane/` et `execution-plane/` existent depuis F001, `contracts/` depuis F002 ; `deploy/` est créé par F003. `global.json` et `rust-toolchain.toml` sont à la racine : lancer les commandes ci-dessous depuis la racine.
 
 ## 3. Méthode de travail (obligatoire)
 
@@ -52,7 +52,7 @@ docs/
 
 - **Langue** : documentation en français ; code, identifiants, messages de commit, logs et contrats en anglais.
 - **Vocabulaire** : utiliser les termes du [glossaire](docs/architecture/glossary.md) (`Job`, `JobType`, `Attempt`, `Lease`, `Worker`…). En code .NET, ne jamais nommer une entité `Task` (collision avec `System.Threading.Tasks.Task`).
-- **Contrats d'abord** : toute évolution du protocole commence par `contracts/`. Les changements doivent rester rétrocompatibles au sein d'une version (`v1`) : on ajoute des champs, on ne renomme ni ne réutilise un numéro de champ Protobuf.
+- **Contrats d'abord** : toute évolution du protocole commence par `contracts/` et passe `buf lint` / `buf breaking` ([contracts/README.md](contracts/README.md)). Les changements doivent rester rétrocompatibles au sein d'une version (`v1`) : on ajoute des champs, on ne renomme ni ne réutilise un numéro de champ Protobuf.
 - **Idempotence** : la livraison est *at-least-once* ([ADR-0007](docs/adr/0007-semantique-at-least-once.md)). Tout handler de worker doit pouvoir être rejoué sans effet de bord incorrect.
 - **Temps** : toujours en UTC, horloge injectée (testable).
 - **Secrets** : jamais dans le dépôt. Variables d'environnement ou fichiers ignorés par Git.

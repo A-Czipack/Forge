@@ -1,0 +1,53 @@
+name: contracts
+
+# Lint and backward-compatibility checks of the shared contracts (ADR-0002, ADR-0004).
+# Both planes are also rebuilt when contracts/ changes (see their own workflows).
+on:
+  push:
+    branches: [main]
+    paths:
+      - "contracts/**"
+      - ".github/workflows/contracts.yml"
+  pull_request:
+    paths:
+      - "contracts/**"
+      - ".github/workflows/contracts.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  buf:
+    name: buf lint & breaking
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      # Same buf version as the local Docker image (contracts/README.md).
+      - uses: bufbuild/buf-action@v1
+        with:
+          version: 1.76.0
+          setup_only: true
+
+      - name: Lint
+        run: buf lint contracts
+
+      - name: Format
+        run: buf format contracts --diff --exit-code
+
+      - name: Breaking changes
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [ -z "$BASE" ] || ! git cat-file -e "$BASE:contracts/buf.yaml" 2>/dev/null; then
+            echo "::notice::No contracts on the base commit: nothing to compare against."
+            exit 0
+          fi
+          buf breaking contracts --against ".git#ref=$BASE,subdir=contracts"

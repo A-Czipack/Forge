@@ -1,6 +1,6 @@
 # F001 — Squelette du monorepo et CI
 
-- **Statut** : En cours
+- **Statut** : Terminée (réserve : constats CI au premier push)
 - **Lot** : 0 — Fondations
 - **Dépend de** : —
 - **ADR liées** : [0002](../adr/0002-monorepo-contrats-partages.md), [0003](../adr/0003-control-plane-dotnet-execution-plane-rust.md)
@@ -42,3 +42,4 @@ Contrats Protobuf (F002), docker-compose (F003), toute logique métier.
 ## Questions / décisions
 
 - Plateforme CI : GitHub Actions — confirmé par l'utilisateur le 2026-12-09 (le dépôt n'a pas encore de remote).
+- 2026-12-09 — décision utilisateur : F001 passe à `Terminée` avec une réserve. Les deux critères non cochés (Linux, PR limitée à `docs/`) seront constatés au premier push sur GitHub ; la réserve est suivie dans l'[index du backlog](README.md#vérifications-en-attente).

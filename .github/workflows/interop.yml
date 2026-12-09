@@ -1,0 +1,86 @@
+name: interop
+
+# Proves that the Rust client generated from the contracts talks to the .NET
+# Control Plane over TLS (F002): starts Forge.Api, then runs the ignored
+# interoperability tests of the Execution Plane.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "contracts/**"
+      - "control-plane/**"
+      - "execution-plane/**"
+      - "global.json"
+      - "rust-toolchain.toml"
+      - ".github/workflows/interop.yml"
+  pull_request:
+    paths:
+      - "contracts/**"
+      - "control-plane/**"
+      - "execution-plane/**"
+      - "global.json"
+      - "rust-toolchain.toml"
+      - ".github/workflows/interop.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_NOLOGO: "true"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "true"
+  CARGO_TERM_COLOR: always
+  FORGE_CONTROL_PLANE_URL: https://localhost:7080
+
+jobs:
+  interop:
+    name: Rust client ↔ Forge.Api
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+
+      - name: Install Rust toolchain
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: execution-plane
+
+      # TLS everywhere (ADR-0013): Kestrel uses the development certificate,
+      # and the Rust client trusts its exported PEM.
+      - name: Create development certificate
+        run: |
+          dotnet dev-certs https
+          dotnet dev-certs https --export-path "$RUNNER_TEMP/forge-dev.pem" --format Pem
+          echo "FORGE_CONTROL_PLANE_CA_CERT=$RUNNER_TEMP/forge-dev.pem" >> "$GITHUB_ENV"
+
+      - name: Build
+        run: |
+          dotnet build control-plane/src/Forge.Api
+          cargo test --manifest-path execution-plane/Cargo.toml --locked -p forge-proto --no-run
+
+      - name: Start Forge.Api
+        run: |
+          nohup dotnet run --project control-plane/src/Forge.Api --no-build --launch-profile https \
+            > "$RUNNER_TEMP/forge-api.log" 2>&1 &
+          for _ in $(seq 1 60); do
+            curl -skf "$FORGE_CONTROL_PLANE_URL/health" && exit 0
+            sleep 1
+          done
+          echo "::error::Forge.Api did not become healthy"
+          exit 1
+
+      - name: Interoperability tests
+        run: cargo test --manifest-path execution-plane/Cargo.toml --locked -p forge-proto --test interop -- --ignored
+
+      - name: Forge.Api log
+        if: always()
+        run: cat "$RUNNER_TEMP/forge-api.log" || true
