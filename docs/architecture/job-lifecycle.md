@@ -1,0 +1,101 @@
+# Cycle de vie d'un job
+
+## 1. Machine à états
+
+```mermaid
+stateDiagram-v2
+    [*] --> Queued : soumission acceptée
+    Queued --> Running : bail accordé à un worker
+    Running --> Succeeded : CompleteJob (bail valide)
+    Running --> Queued : échec réessayable / bail expiré<br/>(tentatives restantes, après backoff)
+    Running --> Failed : échec définitif / tentatives épuisées
+    Queued --> Cancelled : annulation
+    Running --> Cancelled : annulation confirmée par le worker<br/>ou bail expiré après demande d'annulation
+    Succeeded --> [*]
+    Failed --> [*]
+    Cancelled --> [*]
+```
+
+| Statut | Terminal | Signification |
+|---|---|---|
+| `Queued` | non | En attente d'un worker. `available_at` peut être dans le futur (backoff de retry, job différé). |
+| `Running` | non | Une tentative est en cours sous un bail valide. |
+| `Succeeded` | oui | Résultat disponible. |
+| `Failed` | oui | Échec définitif (dead letter) : dernière erreur conservée. |
+| `Cancelled` | oui | Annulé à la demande du client. |
+
+Règles :
+
+- Seul le Control Plane effectue les transitions, via les méthodes du domaine (`Forge.Domain`).
+- Toute transition depuis `Running` déclenchée par un worker exige un `lease_id` correspondant à la tentative courante et non expiré (**fencing**). Sinon : rejet (`FAILED_PRECONDITION`), le worker abandonne le résultat.
+- Un état terminal est définitif.
+- `cancel_requested` est un drapeau, pas un statut : il est posé sur un job `Running` et transmis au worker par le heartbeat.
+
+## 2. Tentatives et retries
+
+- `max_attempts` (défaut 3) est fixé à la soumission, borné par la configuration du `JobType`.
+- Backoff exponentiel avec gigue : `delay = min(base * 2^(attempt-1), max) ± 20 %` (base 5 s, max 5 min).
+- Un échec peut être marqué **non réessayable** par le worker (ex. payload invalide) : passage direct en `Failed`.
+- Un bail expiré compte comme une tentative échouée (cause `LeaseExpired`).
+
+## 3. Séquence nominale
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant App as Application
+    participant CP as Control Plane
+    participant DB as PostgreSQL
+    participant W as Worker CSV
+
+    App->>CP: POST /api/v1/artifacts (fichier CSV)
+    CP-->>App: 201 { id: art_in }
+    App->>CP: POST /api/v1/jobs { type: csv.transform, payload, idempotencyKey }
+    CP->>DB: INSERT job (Queued) + NOTIFY
+    CP-->>App: 202 { id, status: Queued }
+
+    W->>CP: LeaseJobs(worker_id, [csv.transform], max=4) — long poll
+    CP->>DB: SELECT … FOR UPDATE SKIP LOCKED → UPDATE Running, INSERT attempt
+    CP-->>W: [ { job, lease_id, expires_at } ]
+
+    W->>CP: GET artifact art_in (flux)
+    loop toutes les lease_duration / 3
+        W->>CP: Heartbeat([lease_id], progress)
+        CP-->>W: { extended_until, cancel_requested: [] }
+    end
+    W->>CP: PUT artifact art_out (flux)
+    W->>CP: CompleteJob(lease_id, result { output: artifact://art_out })
+    CP->>DB: UPDATE Succeeded (si bail valide)
+
+    App->>CP: GET /api/v1/jobs/{id}
+    CP-->>App: 200 { status: Succeeded, result }
+```
+
+## 4. Panne d'un worker
+
+```mermaid
+sequenceDiagram
+    participant W as Worker
+    participant CP as Control Plane
+    participant R as Reaper (CP)
+    participant W2 as Autre worker
+
+    W->>CP: LeaseJobs → bail L1 (expire T+30s)
+    Note over W: crash
+    R->>R: scan périodique : L1 expiré
+    R->>CP: tentative 1 = LeaseExpired ; job → Queued (backoff)
+    W2->>CP: LeaseJobs → bail L2
+    Note over W: si W revient et envoie CompleteJob(L1) → rejeté (fencing)
+```
+
+## 5. Annulation
+
+1. `POST /api/v1/jobs/{id}/cancel`.
+2. Job `Queued` → `Cancelled` immédiatement.
+3. Job `Running` → `cancel_requested = true` ; le prochain heartbeat renvoie le `lease_id` dans `cancel_requested`. Le SDK déclenche le `CancellationToken` du handler ; le worker confirme via `FailJob(reason=Cancelled)` → `Cancelled`.
+4. Si le worker ne répond plus, l'expiration du bail conclut en `Cancelled` (pas de retry).
+5. Job terminal → `409 Conflict`.
+
+## 6. Timeout d'exécution
+
+`timeout` (par `JobType`, surchargeable à la soumission) : au-delà, le Control Plane traite le job comme une annulation interne, puis comme un échec réessayable `Timeout`.

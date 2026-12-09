@@ -1,0 +1,111 @@
+# Protocole worker ↔ Control Plane
+
+> Esquisse. La source de vérité sera `contracts/proto/forge/v1/worker.proto` (feature [F002](../features/F002-contrats-protobuf-v1.md)).
+
+## 1. Principes
+
+- gRPC sur HTTP/2, appels **unaires** ([ADR-0004](../adr/0004-grpc-protobuf-workers.md)). Pas de stream bidirectionnel au MVP : plus simple à équilibrer, déboguer et rendre robuste aux coupures.
+- Le worker **initie** tous les appels ([ADR-0005](../adr/0005-modele-pull-avec-bail.md)).
+- Chaque opération sur un job porte le `lease_id` de la tentative : c'est le **jeton de fencing**.
+- Le contexte de trace W3C (`traceparent`) est propagé dans les métadonnées gRPC, et celui de la soumission d'origine est transmis avec le job.
+- Les fichiers (artefacts) transitent par l'API REST `/api/v1/artifacts` en flux HTTP, pas par gRPC.
+
+## 2. Service
+
+```protobuf
+syntax = "proto3";
+package forge.v1;
+
+service WorkerService {
+  rpc RegisterWorker(RegisterWorkerRequest) returns (RegisterWorkerResponse);
+  rpc LeaseJobs(LeaseJobsRequest)           returns (LeaseJobsResponse);
+  rpc Heartbeat(HeartbeatRequest)           returns (HeartbeatResponse);
+  rpc CompleteJob(CompleteJobRequest)       returns (CompleteJobResponse);
+  rpc FailJob(FailJobRequest)               returns (FailJobResponse);
+  rpc DeregisterWorker(DeregisterWorkerRequest) returns (DeregisterWorkerResponse);
+}
+
+message RegisterWorkerRequest {
+  string worker_id = 1;
+  repeated string job_types = 2;     // capacités
+  uint32 max_concurrency = 3;
+  string version = 4;                // version du binaire worker
+  map<string, string> labels = 5;    // ex. zone, os
+}
+message RegisterWorkerResponse {
+  google.protobuf.Duration lease_duration = 1;      // ex. 30 s
+  google.protobuf.Duration heartbeat_interval = 2;  // ex. 10 s
+  repeated string unknown_job_types = 3;            // types absents du catalogue
+}
+
+message LeaseJobsRequest {
+  string worker_id = 1;
+  uint32 max_jobs = 2;                       // slots libres
+  google.protobuf.Duration wait_timeout = 3; // long poll, plafonné côté serveur
+}
+message LeaseJobsResponse { repeated LeasedJob jobs = 1; }
+
+message LeasedJob {
+  string job_id = 1;
+  string job_type = 2;
+  string lease_id = 3;
+  uint32 attempt = 4;
+  google.protobuf.Timestamp lease_expires_at = 5;
+  google.protobuf.Timestamp deadline = 6;     // timeout d'exécution
+  google.protobuf.Struct payload = 7;
+  map<string, string> trace_context = 8;      // traceparent d'origine
+}
+
+message HeartbeatRequest {
+  string worker_id = 1;
+  repeated LeaseProgress leases = 2;
+}
+message LeaseProgress {
+  string lease_id = 1;
+  optional float progress = 2;               // 0.0 – 1.0
+  optional string message = 3;
+}
+message HeartbeatResponse {
+  google.protobuf.Timestamp extended_until = 1;
+  repeated string cancel_requested = 2;      // lease_id à annuler
+  repeated string lost = 3;                  // lease_id inconnus / expirés → abandonner
+}
+
+message CompleteJobRequest {
+  string lease_id = 1;
+  google.protobuf.Struct result = 2;
+}
+message CompleteJobResponse {}
+
+message FailJobRequest {
+  string lease_id = 1;
+  FailureKind kind = 2;
+  string error_code = 3;
+  string error_message = 4;
+}
+enum FailureKind {
+  FAILURE_KIND_UNSPECIFIED = 0;
+  FAILURE_KIND_RETRYABLE = 1;
+  FAILURE_KIND_FATAL = 2;
+  FAILURE_KIND_CANCELLED = 3;   // confirmation d'annulation
+}
+message FailJobResponse {}
+```
+
+## 3. Codes d'erreur
+
+| Situation | Code gRPC | Réaction du worker |
+|---|---|---|
+| `lease_id` inconnu, expiré ou d'une tentative obsolète | `FAILED_PRECONDITION` | Abandonner le résultat, ne pas réessayer. |
+| Worker non enregistré | `NOT_FOUND` | Se réenregistrer. |
+| Control Plane indisponible | `UNAVAILABLE` | Réessayer avec backoff. |
+| Requête invalide | `INVALID_ARGUMENT` | Bug : journaliser, ne pas réessayer. |
+| Authentification (post-MVP) | `UNAUTHENTICATED` | Arrêt du worker. |
+
+`CompleteJob` et `FailJob` sont **idempotents** : rejouer le même appel avec le même `lease_id` après une coupure réseau renvoie succès si la transition a déjà été appliquée.
+
+## 4. Compatibilité
+
+- Package versionné `forge.v1`. Ajouts de champs et de RPC autorisés ; renommage, suppression et réutilisation de numéros interdits.
+- Un changement incompatible crée `forge.v2`, servi en parallèle de `v1` le temps de migrer les workers.
+- Contrôle automatique en CI (`buf breaking`) prévu dans F002.

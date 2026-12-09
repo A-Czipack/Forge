@@ -1,0 +1,108 @@
+# Forge
+
+Forge est un **moteur distribué d'exécution de tâches asynchrones** (jobs). Une application soumet un job, reçoit immédiatement son identifiant, puis suit son état jusqu'au résultat. Le travail est exécuté par une flotte de **workers spécialisés** ; on en ajoute de nouveaux sans modifier le moteur central.
+
+> **État du projet** : conception terminée, implémentation pas encore commencée. L'architecture, les décisions (ADR) et le backlog sont rédigés ; le code arrive feature par feature, en commençant par [F001](docs/features/F001-squelette-monorepo-ci.md).
+
+## Architecture en bref
+
+```mermaid
+flowchart LR
+    App["Application cliente"] -- "REST/JSON" --> CP
+    subgraph Forge
+      CP["Control Plane<br/>(.NET)"]
+      DB[("PostgreSQL")]
+      W["Workers spécialisés<br/>(Rust)"]
+      CP --- DB
+      W -- "gRPC : bail, heartbeat, résultat" --> CP
+    end
+```
+
+| Composant | Technologie | Rôle |
+|---|---|---|
+| **Control Plane** | .NET 10, ASP.NET Core | API REST publique, service gRPC pour les workers, ordonnancement, suivi du cycle de vie des jobs. Seule autorité sur l'état d'un job. |
+| **PostgreSQL** | PostgreSQL 17 | Source de vérité unique, et file d'attente des jobs (`FOR UPDATE SKIP LOCKED`). |
+| **Stockage d'artefacts** | Système de fichiers (MVP), S3 compatible (cible) | Fichiers volumineux d'entrée et de sortie, passés par référence. |
+| **Workers** | Rust, tokio | Déclarent les types de jobs qu'ils savent traiter, viennent chercher du travail (modèle *pull* avec bail), l'exécutent et remontent le résultat. |
+
+Principes clés :
+
+- **Pull avec bail** : les workers demandent du travail et prolongent leur bail par heartbeat ; un worker perdu voit ses jobs remis en file.
+- **At-least-once** : un job accepté n'est jamais perdu, mais peut être exécuté plus d'une fois ; les handlers sont idempotents.
+- **Contrats d'abord** : le protocole worker (Protobuf) et l'API publique (OpenAPI) vivent dans `contracts/`.
+
+Détails : [docs/architecture](docs/architecture/README.md).
+
+## Exemple d'usage (cible du MVP)
+
+```http
+POST /api/v1/jobs
+Idempotency-Key: 7f3c1e0a-report-2026-12
+Content-Type: application/json
+
+{ "type": "csv.transform", "payload": { … } }
+```
+
+```http
+HTTP/1.1 202 Accepted
+Location: /api/v1/jobs/0193a5f2-…
+
+{ "id": "0193a5f2-…", "status": "Queued", "createdAt": "2026-12-09T10:00:00Z" }
+```
+
+L'application consulte ensuite `GET /api/v1/jobs/{id}` jusqu'à la fin du job, puis télécharge le fichier résultat. Le MVP s'arrête là : un job `csv.transform` exécuté de bout en bout par le worker CSV.
+
+## Organisation du dépôt
+
+```
+contracts/          contrats partagés : proto gRPC (workers) et OpenAPI (API publique)
+control-plane/      Control Plane .NET (Forge.sln)
+execution-plane/    workspace Cargo : SDK worker et workers spécialisés
+deploy/             docker-compose local, manifests
+docs/
+  architecture/     description de l'architecture et glossaire
+  adr/              décisions d'architecture
+  features/         backlog et spécifications fonctionnelles
+```
+
+Seul `docs/` existe aujourd'hui ; les autres dossiers sont créés par les features du lot 0.
+
+## Prérequis
+
+- [.NET SDK 10](https://dotnet.microsoft.com/download)
+- [Rust stable](https://rustup.rs/) (édition 2024)
+- Docker (PostgreSQL local et tests d'intégration Testcontainers)
+
+## Commandes
+
+Disponibles une fois [F001](docs/features/F001-squelette-monorepo-ci.md) livrée :
+
+```powershell
+dotnet build control-plane/Forge.sln
+dotnet test control-plane/Forge.sln
+cargo build --manifest-path execution-plane/Cargo.toml
+cargo test --manifest-path execution-plane/Cargo.toml
+```
+
+La section « Démarrage local » (docker-compose) sera ajoutée par [F003](docs/features/F003-environnement-local.md).
+
+## Contribuer
+
+Le travail suit une méthode stricte, décrite dans [AGENTS.md](AGENTS.md) et valable pour les humains comme pour les agents IA :
+
+1. Aucune ligne de code sans fiche de feature au statut `Validée` ([backlog](docs/features/README.md)).
+2. Une seule feature à la fois, dans l'ordre du backlog.
+3. Toute décision structurante passe par un [ADR](docs/adr/README.md).
+4. Documentation en français ; code, contrats et messages de commit en anglais ([Conventional Commits](https://www.conventionalcommits.org/)).
+
+## Documentation
+
+| Document | Contenu |
+|---|---|
+| [Architecture](docs/architecture/README.md) | Vue d'ensemble, attributs de qualité, questions ouvertes |
+| [Glossaire](docs/architecture/glossary.md) | Job, JobType, Attempt, Lease, Worker… |
+| [Cycle de vie d'un job](docs/architecture/job-lifecycle.md) | Machine à états, retries, annulation |
+| [Protocole worker](docs/architecture/worker-protocol.md) | gRPC entre workers et Control Plane |
+| [Modèle de données](docs/architecture/data-model.md) | Schéma PostgreSQL |
+| [ADR](docs/adr/README.md) | Décisions d'architecture |
+| [Backlog](docs/features/README.md) | Features par lot et statut |

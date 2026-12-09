@@ -1,0 +1,83 @@
+# Control Plane (.NET)
+
+## 1. Rôle
+
+Autorité centrale : il accepte les jobs, les persiste, les attribue aux workers par bail, valide les transitions d'état et expose l'état aux applications clientes. Il est **sans état en mémoire** : tout l'état vit dans PostgreSQL, ce qui permet plusieurs instances actives derrière un load balancer.
+
+## 2. Découpage en projets
+
+```mermaid
+flowchart TB
+    Api["Forge.Api<br/>hôte ASP.NET Core"] --> App["Forge.Application<br/>cas d'usage"]
+    Api --> Infra["Forge.Infrastructure<br/>Npgsql/EF Core, stockage, horloge"]
+    Infra --> App
+    App --> Dom["Forge.Domain<br/>Job, Attempt, Lease, règles"]
+```
+
+| Projet | Contenu | Dépend de |
+|---|---|---|
+| `Forge.Domain` | Agrégat `Job` (machine à états, tentatives, bail), `JobType`, erreurs métier, politique de retry. Aucune dépendance technique. | — |
+| `Forge.Application` | Cas d'usage : `SubmitJob`, `GetJob`, `ListJobs`, `CancelJob`, `RegisterWorker`, `LeaseJobs`, `Heartbeat`, `CompleteJob`, `FailJob`, `ReapExpiredLeases`. Interfaces des ports (`IJobRepository`, `IJobQueue`, `IArtifactStore`, `IClock`). | Domain |
+| `Forge.Infrastructure` | Implémentations PostgreSQL (EF Core + SQL explicite pour la prise de bail), `LISTEN/NOTIFY`, stockage d'artefacts (fichiers puis S3), migrations. | Application, Domain |
+| `Forge.Api` | Endpoints REST (Minimal APIs), service gRPC `WorkerService`, `BackgroundService` (reaper, timeouts), configuration, OpenTelemetry, health checks. | tous |
+
+## 3. Interfaces exposées
+
+### 3.1 API publique REST (applications clientes)
+
+Préfixe `/api/v1`, JSON, erreurs au format `application/problem+json` (RFC 9457). Détails dans [ADR-0008](../adr/0008-api-rest-soumission.md).
+
+| Méthode | Route | Description |
+|---|---|---|
+| `POST` | `/jobs` | Soumettre un job. En-tête `Idempotency-Key` recommandé. → `202 Accepted` + `Location`. |
+| `GET` | `/jobs/{id}` | État, tentatives, résultat ou dernière erreur. |
+| `GET` | `/jobs?type=&status=&cursor=` | Liste paginée (curseur). |
+| `POST` | `/jobs/{id}/cancel` | Demande d'annulation. → `202`, ou `409` si terminal. |
+| `POST` | `/artifacts` | Téléverser un fichier (flux). → `201 { id, uri, size, sha256 }`. |
+| `GET` | `/artifacts/{id}` | Télécharger un fichier (flux). |
+
+Exemple de soumission :
+
+```http
+POST /api/v1/jobs
+Idempotency-Key: 7f1c2e0a-order-42-export
+Content-Type: application/json
+
+{
+  "type": "csv.transform",
+  "payload": {
+    "input": "artifact://01JF3Q8Z…",
+    "operations": [
+      { "op": "select", "columns": ["id", "name", "country"] },
+      { "op": "filter", "column": "country", "equals": "FR" }
+    ]
+  },
+  "maxAttempts": 3,
+  "timeoutSeconds": 600,
+  "labels": { "tenant": "billing" }
+}
+```
+
+### 3.2 Service gRPC workers
+
+Défini dans `contracts/proto/forge/v1/worker.proto` ; voir [worker-protocol.md](worker-protocol.md).
+
+## 4. Attribution des jobs
+
+- Les workers appellent `LeaseJobs` en **long polling** (attente max 20 s).
+- La requête de prise de bail sélectionne les jobs `Queued`, `available_at <= now()`, d'un type déclaré par le worker, triés par `priority DESC, available_at ASC`, avec `FOR UPDATE SKIP LOCKED` puis les passe en `Running` dans la même transaction.
+- Pour éviter le polling de la base, chaque insertion émet `NOTIFY forge_jobs, '<job_type>'` ; les requêtes `LeaseJobs` en attente sur cette instance sont réveillées. Un re-scan périodique (1 s) couvre les notifications perdues et les jobs différés.
+
+## 5. Tâches de fond
+
+| Tâche | Fréquence | Rôle |
+|---|---|---|
+| `LeaseReaper` | 5 s | Baux expirés → tentative `LeaseExpired`, job remis en file ou terminé. |
+| `TimeoutEnforcer` | 5 s | Jobs `Running` au-delà de leur timeout → annulation puis échec `Timeout`. |
+| `WorkerLivenessTracker` | 15 s | Marque `Offline` les workers sans heartbeat. Informationnel (les baux font foi). |
+
+Exécutables sur plusieurs instances simultanément : les mises à jour sont conditionnelles (`WHERE status = 'Running' AND lease_expires_at < now()`) et donc sûres en concurrence.
+
+## 6. Configuration des types de job
+
+Un catalogue (fichier de configuration au MVP) définit par `JobType` : `maxAttempts` par défaut et maximal, `timeout` par défaut, taille maximale de payload. Un job dont le type est inconnu du catalogue est **refusé** à la soumission (`400`), ce qui évite les jobs orphelins sans worker.
