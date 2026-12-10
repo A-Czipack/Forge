@@ -33,12 +33,10 @@ env:
 
 jobs:
   dotnet:
-    name: .NET (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+    name: .NET
+    # Linux only: GitHub's Windows runners cannot run Linux containers (Testcontainers),
+    # see docs/features/F005-persistance-postgresql.md.
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
 

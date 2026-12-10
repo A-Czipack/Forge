@@ -15,6 +15,7 @@ public sealed class JobExpireAndCancelTests : JobTestBase
         AssertApplied(job.ExpireLease(Now));
 
         Assert.Equal(JobStatus.Queued, job.Status);
+        Assert.Equal(Now, job.AvailableAt);
         Assert.Null(job.CurrentLease);
         Assert.Null(job.FinishedAt);
         Assert.Equal(ExecutionError.LeaseExpired, job.LastError);

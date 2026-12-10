@@ -31,10 +31,12 @@ public sealed class JobFailTests : JobTestBase
     {
         var job = NewJob(maxAttempts: 2);
         var leaseId = Lease(job);
+        Now += TimeSpan.FromSeconds(5);
 
         AssertApplied(job.Fail(leaseId, FailureKind.Retryable, _ioError, Now));
 
         Assert.Equal(JobStatus.Queued, job.Status);
+        Assert.Equal(Now, job.AvailableAt);
         Assert.Null(job.CurrentLease);
         Assert.Null(job.FinishedAt);
         Assert.Equal(_ioError, job.LastError);

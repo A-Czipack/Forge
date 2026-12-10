@@ -1,0 +1,20 @@
+using Forge.Domain.Jobs;
+using Microsoft.EntityFrameworkCore;
+
+namespace Forge.Application;
+
+/// <summary>
+/// Access of the use cases to the persisted aggregates (ADR-0014): EF Core is the repository and
+/// the unit of work. Implemented by <c>ForgeDbContext</c> (Forge.Infrastructure), one per scope.
+/// </summary>
+public interface IForgeDbContext
+{
+    /// <summary>
+    /// Jobs, always loaded with their attempts. A save of a job that changed in storage since it
+    /// was read fails with <see cref="DbUpdateConcurrencyException"/> (optimistic concurrency on <c>row_version</c>).
+    /// </summary>
+    DbSet<Job> Jobs { get; }
+
+    /// <summary>Commits the changes of the tracked aggregates in one transaction.</summary>
+    Task<int> SaveChangesAsync(CancellationToken cancellationToken = default);
+}
