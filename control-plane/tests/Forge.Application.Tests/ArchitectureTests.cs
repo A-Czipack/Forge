@@ -10,6 +10,11 @@ public sealed class ArchitectureTests
     public void Application_only_references_the_domain() =>
         Assert.Equal(["Forge.Domain"], ProjectDependencies.ProjectReferences(Application));
 
+    /// <summary>EF Core abstractions only, never a database provider (ADR-0014).</summary>
+    [Fact]
+    public void Application_only_references_the_ef_core_package() =>
+        Assert.Equal(["Microsoft.EntityFrameworkCore"], ProjectDependencies.PackageReferences(Application));
+
     [Theory]
     [InlineData("Forge.Infrastructure")]
     [InlineData("Forge.Api")]

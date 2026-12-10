@@ -65,6 +65,7 @@ docs/
 - `Forge.Domain` ne référence aucun package d'infrastructure. Les transitions d'état passent exclusivement par les méthodes du domaine.
 - Tests : xUnit v3 sur Microsoft.Testing.Platform (configuré dans `global.json`) ; tests d'intégration PostgreSQL avec Testcontainers.
 - Versions de packages centralisées dans `control-plane/Directory.Packages.props` : un `.csproj` ne porte jamais de numéro de version.
+- Persistance : le schéma est défini par les migrations EF Core de `Forge.Infrastructure/Persistence/Migrations`, jamais modifiées une fois commitées ; tout changement du modèle EF s'accompagne d'une nouvelle migration (un test échoue sinon). EF Core mappe directement le domaine (fluent API dans `ForgeDbContext`) et tient lieu de repository : les cas d'usage passent par `IForgeDbContext` ([ADR-0014](docs/adr/0014-ef-core-mappe-le-domaine-sans-repository.md)). `Forge.Application` ne référence que `Microsoft.EntityFrameworkCore`, jamais le fournisseur Npgsql.
 
 Commandes :
 
@@ -72,6 +73,7 @@ Commandes :
 dotnet build control-plane/Forge.sln
 dotnet test control-plane/Forge.sln
 dotnet format control-plane/Forge.sln --verify-no-changes
+dotnet tool restore   # dotnet-ef, puis : dotnet ef migrations add <Nom> --project control-plane/src/Forge.Infrastructure --startup-project control-plane/src/Forge.Infrastructure --output-dir Persistence/Migrations
 ```
 
 ## 6. Execution Plane (Rust)

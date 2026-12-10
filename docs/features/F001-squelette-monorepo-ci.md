@@ -22,7 +22,7 @@ Disposer d'une structure de dépôt qui compile, se teste et se vérifie automat
 
 ## Critères d'acceptation
 
-- [ ] Les commandes de `AGENTS.md` §5 et §6 passent en local sous Windows et Linux. *Windows : vérifié le 2026-12-09. Linux : à constater sur le premier run CI (matrice `ubuntu-latest` + `windows-latest`).*
+- [ ] Les commandes de `AGENTS.md` §5 et §6 passent en local sous Windows et Linux. *Windows : vérifié le 2026-12-09. Linux : à constater sur le premier run CI. La CI ne tourne plus que sur `ubuntu-latest` depuis F005 (décision utilisateur du 2026-12-10, voir [F005](F005-persistance-postgresql.md#questions--décisions)).*
 - [ ] Une PR qui ne touche que `docs/` ne déclenche ni le job .NET ni le job Rust. *Assuré par les filtres `paths` des workflows ; à constater sur une première PR, le dépôt n'ayant pas encore de remote.*
 - [x] Un warning de compilation .NET ou Clippy fait échouer la CI. *`TreatWarningsAsErrors`, `RUSTFLAGS=-D warnings`, `clippy -D warnings` ; vérifié en local en injectant un warning de chaque côté.*
 - [x] Un test d'architecture vérifie que `Forge.Domain` ne référence aucun autre projet ni package d'infrastructure. *`Forge.Domain.Tests/ArchitectureTests` ; les autres couches ont aussi leur test de dépendances.*

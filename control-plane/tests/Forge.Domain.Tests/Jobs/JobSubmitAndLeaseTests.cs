@@ -15,12 +15,15 @@ public sealed class JobSubmitAndLeaseTests : JobTestBase
         Assert.Equal(CsvTransform, job.Type);
         Assert.Equal("artifact://in", job.Payload.GetProperty("input").GetString());
         Assert.Equal(5, job.MaxAttempts);
+        Assert.Equal(ClientId, job.ClientId);
+        Assert.Null(job.IdempotencyKey);
         Assert.Empty(job.Attempts);
         Assert.Null(job.CurrentLease);
         Assert.False(job.CancelRequested);
         Assert.Null(job.Result);
         Assert.Null(job.LastError);
         Assert.Equal(Now, job.CreatedAt);
+        Assert.Equal(Now, job.AvailableAt);
         Assert.Null(job.StartedAt);
         Assert.Null(job.FinishedAt);
     }
@@ -30,9 +33,20 @@ public sealed class JobSubmitAndLeaseTests : JobTestBase
     {
         var payload = Json("{}");
 
-        Assert.Throws<ArgumentOutOfRangeException>(() => Job.Submit(CsvTransform, payload, 0, Now));
-        Assert.Throws<ArgumentException>(() => Job.Submit(CsvTransform, Json("[1, 2]"), 3, Now));
-        Assert.Throws<ArgumentException>(() => Job.Submit(CsvTransform, payload, 3, Now.ToOffset(TimeSpan.FromHours(1))));
+        Assert.Throws<ArgumentOutOfRangeException>(() => Job.Submit(CsvTransform, payload, 0, ClientId, null, Now));
+        Assert.Throws<ArgumentException>(() => Job.Submit(CsvTransform, Json("[1, 2]"), 3, ClientId, null, Now));
+        Assert.Throws<ArgumentException>(() => Job.Submit(CsvTransform, payload, 3, ClientId, null, Now.ToOffset(TimeSpan.FromHours(1))));
+        Assert.Throws<ArgumentException>(() => Job.Submit(CsvTransform, payload, 3, " ", null, Now));
+        Assert.Throws<ArgumentException>(() => Job.Submit(CsvTransform, payload, 3, ClientId, "", Now));
+    }
+
+    [Fact]
+    public void Submit_keeps_the_idempotency_key_of_the_client()
+    {
+        var job = Job.Submit(CsvTransform, Json("{}"), 3, ClientId, "order-42", Now);
+
+        Assert.Equal(ClientId, job.ClientId);
+        Assert.Equal("order-42", job.IdempotencyKey);
     }
 
     [Fact]

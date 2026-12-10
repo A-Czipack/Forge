@@ -8,6 +8,8 @@ public abstract class JobTestBase
 {
     protected const string WorkerId = "worker-1";
 
+    protected const string ClientId = "client-1";
+
     protected static readonly TimeSpan LeaseDuration = TimeSpan.FromSeconds(30);
 
     protected static readonly JobType CsvTransform = JobType.Parse("csv.transform");
@@ -22,7 +24,7 @@ public abstract class JobTestBase
     }
 
     protected Job NewJob(int maxAttempts = 3) =>
-        Job.Submit(CsvTransform, Json("""{ "input": "artifact://in" }"""), maxAttempts, Now);
+        Job.Submit(CsvTransform, Json("""{ "input": "artifact://in" }"""), maxAttempts, ClientId, idempotencyKey: null, Now);
 
     /// <summary>Leases a queued job to <see cref="WorkerId"/> and returns the new lease id.</summary>
     protected LeaseId Lease(Job job, string workerId = WorkerId)
@@ -90,5 +92,6 @@ public abstract class JobTestBase
             job.LastError,
             job.StartedAt,
             job.FinishedAt,
+            job.AvailableAt,
             string.Join(", ", job.Attempts));
 }

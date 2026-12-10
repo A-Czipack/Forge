@@ -7,19 +7,34 @@ namespace Forge.Domain.Jobs;
 /// Job aggregate: owns the state machine described in docs/architecture/job-lifecycle.md.
 /// Every state change goes through the transition methods below; an expected business
 /// violation is returned as a rejected <see cref="TransitionResult"/>, never thrown.
+/// EF Core maps it directly (Forge.Infrastructure); the private members below hold persisted state.
 /// </summary>
 public sealed class Job
 {
     private readonly List<Attempt> _attempts = [];
 
-    private Job(JobId id, JobType type, JsonElement payload, int maxAttempts, DateTimeOffset createdAt)
+    // Current lease, persisted as current_lease_id / lease_expires_at; its worker is the one of the current attempt.
+    private LeaseId? _currentLeaseId;
+    private DateTimeOffset? _leaseExpiresAt;
+
+    private Job(
+        JobId id,
+        JobType type,
+        JsonElement payload,
+        int maxAttempts,
+        string clientId,
+        string? idempotencyKey,
+        DateTimeOffset createdAt)
     {
         Id = id;
         Type = type;
         Payload = payload;
         MaxAttempts = maxAttempts;
+        ClientId = clientId;
+        IdempotencyKey = idempotencyKey;
         Status = JobStatus.Queued;
         CreatedAt = createdAt;
+        AvailableAt = createdAt;
     }
 
     public JobId Id { get; }
@@ -32,15 +47,25 @@ public sealed class Job
     /// <summary>Maximum number of attempts, at least 1.</summary>
     public int MaxAttempts { get; }
 
+    /// <summary>Client application that submitted the job.</summary>
+    public string ClientId { get; }
+
+    /// <summary>Key given by the client to make its submission idempotent; unique per <see cref="ClientId"/>.</summary>
+    public string? IdempotencyKey { get; }
+
     public JobStatus Status { get; private set; }
 
-    /// <summary>Attempts in order; the last one is the current or most recent attempt.</summary>
-    public IReadOnlyList<Attempt> Attempts => _attempts;
+    /// <summary>Attempts in order of <see cref="Attempt.Number"/>; the last one is the current or most recent attempt.</summary>
+    public IReadOnlyList<Attempt> Attempts => [.. _attempts.OrderBy(attempt => attempt.Number)];
 
-    public int AttemptCount => _attempts.Count;
+    /// <summary>Number of attempts started so far.</summary>
+    public int AttemptCount { get; private set; }
 
     /// <summary>Lease of the current attempt; set only while the job is <see cref="JobStatus.Running"/>.</summary>
-    public Lease? CurrentLease { get; private set; }
+    public Lease? CurrentLease =>
+        _currentLeaseId is { } leaseId && CurrentAttempt is { } attempt
+            ? new Lease(leaseId, attempt.WorkerId, _leaseExpiresAt!.Value)
+            : null;
 
     /// <summary>Set when the client asks to cancel a running job; forwarded to the worker by the heartbeat.</summary>
     public bool CancelRequested { get; private set; }
@@ -53,21 +78,33 @@ public sealed class Job
 
     public DateTimeOffset CreatedAt { get; }
 
+    /// <summary>Time from which a queued job may be leased: its submission, then each time it is queued again.</summary>
+    public DateTimeOffset AvailableAt { get; private set; }
+
     /// <summary>Start of the first attempt.</summary>
     public DateTimeOffset? StartedAt { get; private set; }
 
     /// <summary>Time the job reached a terminal status.</summary>
     public DateTimeOffset? FinishedAt { get; private set; }
 
-    private Attempt? CurrentAttempt => _attempts.Count > 0 ? _attempts[^1] : null;
+    /// <summary>The attempt with the highest number (attempts loaded from storage come in no particular order).</summary>
+    private Attempt? CurrentAttempt => _attempts.MaxBy(attempt => attempt.Number);
 
     /// <summary>Creates a job accepted for execution, in the <see cref="JobStatus.Queued"/> status.</summary>
-    public static Job Submit(JobType type, JsonElement payload, int maxAttempts, DateTimeOffset now)
+    public static Job Submit(
+        JobType type,
+        JsonElement payload,
+        int maxAttempts,
+        string clientId,
+        string? idempotencyKey,
+        DateTimeOffset now)
     {
         ArgumentNullException.ThrowIfNull(type);
         ArgumentOutOfRangeException.ThrowIfLessThan(maxAttempts, 1);
+        ArgumentException.ThrowIfNullOrWhiteSpace(clientId);
+        EnsureIdempotencyKey(idempotencyKey);
         Time.EnsureUtc(now, nameof(now));
-        return new Job(JobId.New(now), type, EnsureObject(payload, nameof(payload)), maxAttempts, now);
+        return new Job(JobId.New(now), type, EnsureObject(payload, nameof(payload)), maxAttempts, clientId, idempotencyKey, now);
     }
 
     /// <summary>Queued → Running: grants a new lease to a worker and starts a new attempt.</summary>
@@ -82,9 +119,11 @@ public sealed class Job
             return InvalidTransition(nameof(Lease));
         }
 
-        var lease = new Lease(LeaseId.New(now), workerId, now + duration);
-        _attempts.Add(new Attempt(_attempts.Count + 1, lease.Id, workerId, now));
-        CurrentLease = lease;
+        var leaseId = LeaseId.New(now);
+        AttemptCount++;
+        _attempts.Add(new Attempt(AttemptCount, leaseId, workerId, now));
+        _currentLeaseId = leaseId;
+        _leaseExpiresAt = now + duration;
         Status = JobStatus.Running;
         StartedAt ??= now;
         return TransitionResult.Applied;
@@ -104,7 +143,7 @@ public sealed class Job
         var expiresAt = now + duration;
         if (expiresAt > lease.ExpiresAt)
         {
-            CurrentLease = lease with { ExpiresAt = expiresAt };
+            _leaseExpiresAt = expiresAt;
         }
 
         return TransitionResult.Applied;
@@ -237,7 +276,7 @@ public sealed class Job
         }
     }
 
-    private bool AttemptsRemain => _attempts.Count < MaxAttempts;
+    private bool AttemptsRemain => AttemptCount < MaxAttempts;
 
     /// <summary>Fencing: true only for the current lease of a running job, before it expires.</summary>
     private bool HoldsValidLease(LeaseId leaseId, DateTimeOffset now, [NotNullWhen(true)] out Lease? lease)
@@ -255,7 +294,7 @@ public sealed class Job
 
     private void FinishAttempt(AttemptOutcome outcome, ExecutionError? error, DateTimeOffset now)
     {
-        _attempts[^1] = CurrentAttempt!.Finish(outcome, error, now);
+        CurrentAttempt!.Finish(outcome, error, now);
         if (error is not null)
         {
             LastError = error;
@@ -266,8 +305,9 @@ public sealed class Job
     {
         if (next == JobStatus.Queued)
         {
-            CurrentLease = null;
+            ClearLease();
             Status = JobStatus.Queued;
+            AvailableAt = now;
         }
         else
         {
@@ -277,9 +317,15 @@ public sealed class Job
 
     private void Terminate(JobStatus status, DateTimeOffset now)
     {
-        CurrentLease = null;
+        ClearLease();
         Status = status;
         FinishedAt = now;
+    }
+
+    private void ClearLease()
+    {
+        _currentLeaseId = null;
+        _leaseExpiresAt = null;
     }
 
     private TransitionResult InvalidTransition(string operation) =>
@@ -287,6 +333,14 @@ public sealed class Job
 
     private TransitionResult LeaseMismatch(LeaseId leaseId) =>
         TransitionResult.Rejected(DomainErrorCode.LeaseMismatch, $"The lease {leaseId} is not the current valid lease of job {Id}.");
+
+    private static void EnsureIdempotencyKey(string? idempotencyKey)
+    {
+        if (idempotencyKey is not null)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(idempotencyKey);
+        }
+    }
 
     private static JsonElement EnsureObject(JsonElement value, string paramName) =>
         value.ValueKind == JsonValueKind.Object

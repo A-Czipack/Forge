@@ -21,6 +21,7 @@ Critères d'acceptation de features `Terminée` qui ne peuvent être constatés 
 - [ ] F001 — une PR limitée à `docs/` ne déclenche aucun workflow.
 - [ ] F002 — le workflow `contracts` passe (`buf lint`, `buf format`, `buf breaking`).
 - [ ] F002 — le workflow `interop` passe (test Rust contre `Forge.Api` démarré, en TLS).
+- [ ] F005 — les tests Testcontainers passent sur `ubuntu-latest` (workflow `control-plane`) et le workflow `interop` passe avec son service PostgreSQL.
 
 ## Lot 0 — Fondations
 
@@ -35,7 +36,7 @@ Critères d'acceptation de features `Terminée` qui ne peuvent être constatés 
 | ID | Feature | Statut | Dépend de |
 |---|---|---|---|
 | [F004](F004-domaine-job-machine-a-etats.md) | Modèle de domaine Job et machine à états | Terminée | F001 |
-| [F005](F005-persistance-postgresql.md) | Persistance PostgreSQL et migrations | Validée | F003, F004 |
+| [F005](F005-persistance-postgresql.md) | Persistance PostgreSQL et migrations | Terminée | F003, F004 |
 | [F006](F006-api-soumission-job.md) | API de soumission de job | Validée | F005 |
 | [F007](F007-api-consultation-jobs.md) | API de consultation des jobs | Validée | F005 |
 | [F008](F008-stockage-artefacts.md) | Stockage et API d'artefacts | Validée | F005 |

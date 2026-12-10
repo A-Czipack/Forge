@@ -2,12 +2,11 @@ using Forge.Contracts.V1;
 using Google.Protobuf;
 using Grpc.Core;
 using Grpc.Net.Client;
-using Microsoft.AspNetCore.Mvc.Testing;
 
 namespace Forge.Api.Tests;
 
-public sealed class WorkerGrpcServiceTests(WebApplicationFactory<Program> factory)
-    : IClassFixture<WebApplicationFactory<Program>>
+public sealed class WorkerGrpcServiceTests(ForgeApiFactory factory)
+    : IClassFixture<ForgeApiFactory>
 {
     // Forge.Api only generates the server side of the contract: the call is described by hand.
     private static readonly Method<RegisterWorkerRequest, RegisterWorkerResponse> _registerWorker = new(
