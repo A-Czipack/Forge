@@ -1,5 +1,6 @@
 using Forge.Domain.Artifacts;
 using Forge.Domain.Jobs;
+using Forge.Domain.Workers;
 using Microsoft.EntityFrameworkCore;
 
 namespace Forge.Application;
@@ -18,6 +19,9 @@ public interface IForgeDbContext
 
     /// <summary>Metadata of the artifacts; their content is in the <see cref="Artifacts.IArtifactStore"/>. Never updated.</summary>
     DbSet<Artifact> Artifacts { get; }
+
+    /// <summary>Registered workers, Offline ones included (F009). No concurrency check: the latest save wins.</summary>
+    DbSet<Worker> Workers { get; }
 
     /// <summary>Commits the changes of the tracked aggregates in one transaction.</summary>
     Task<int> SaveChangesAsync(CancellationToken cancellationToken = default);

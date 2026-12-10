@@ -1,6 +1,6 @@
 # Modèle de données (PostgreSQL)
 
-> Les migrations EF Core de `control-plane/src/Forge.Infrastructure/Persistence/Migrations` font foi ([F005](../features/F005-persistance-postgresql.md)). Tables `jobs`, `job_attempts` et `workers` créées par F005 ; `artifacts` par F008.
+> Les migrations EF Core de `control-plane/src/Forge.Infrastructure/Persistence/Migrations` font foi ([F005](../features/F005-persistance-postgresql.md)). Tables `jobs`, `job_attempts` et `workers` créées par F005 ; `artifacts` par F008 ; `workers` portée par l'entité `Worker` depuis F009.
 
 ## 1. Schéma
 
@@ -110,9 +110,9 @@ RETURNING j.*;
 
 - Identifiants **UUIDv7** (triables dans le temps) générés par le Control Plane.
 - `row_version` pour la concurrence optimiste sur les mises à jour hors prise de bail : 1 à l'insertion, incrémenté par chaque mise à jour ; une mise à jour dont la version lue n'est plus la version en base échoue (`DbUpdateConcurrencyException`). Propriété fantôme d'EF, gérée par `ForgeDbContext` ; une modification des seules tentatives d'un job incrémente aussi sa version.
-- Contraintes : `CHECK` sur les valeurs de `jobs.status`, `job_attempts.outcome` et `workers.status` (listes du schéma ci-dessus), `max_attempts >= 1`, `attempt >= 1`. `job_attempts.job_id` → `jobs` en cascade (la purge d'un job emporte ses tentatives) ; `job_attempts.worker_id` → `workers` sans suppression en cascade.
+- Contraintes : `CHECK` sur les valeurs de `jobs.status`, `job_attempts.outcome` et `workers.status` (listes du schéma ci-dessus), `max_attempts >= 1`, `attempt >= 1`, `cardinality(workers.job_types) >= 1` et `workers.max_concurrency >= 1` (F009). `job_attempts.job_id` → `jobs` en cascade (la purge d'un job emporte ses tentatives) ; `job_attempts.worker_id` → `workers` sans suppression en cascade.
 - `available_at` : instant de soumission, puis de chaque remise en file (immédiate au MVP ; backoff en F017, jobs différés en F028).
-- Colonnes créées par F005 mais pas encore portées par l'agrégat `Job` : `priority` (toujours 0, F028) et `trace_context` (null, F024). Ce sont des propriétés fantômes d'EF ; `workers` est une entité sans classe jusqu'à F009.
+- Colonnes créées par F005 mais pas encore portées par l'agrégat `Job` : `priority` (toujours 0, F028) et `trace_context` (null, F024). Ce sont des propriétés fantômes d'EF.
 - `timeout` (`interval`) et `labels` (objet JSON texte → texte) sont portés par `Job` depuis F006 ; null quand le client n'en donne pas (des `labels` vides sont stockés null). Le timeout est appliqué par F020.
 - Chaque insertion de job émet `NOTIFY forge_jobs, '<job_type>'` dans la transaction de l'insertion (`ForgeDbContext.SaveChanges`) : PostgreSQL ne le délivre qu'après le commit, et pas du tout en cas d'annulation.
 - Le bail courant n'est stocké que par `current_lease_id` et `lease_expires_at` ; son worker est celui de la tentative de même `lease_id`.
@@ -121,4 +121,5 @@ RETURNING j.*;
 - Application des migrations : au démarrage de `Forge.Api` en environnement `Development` ; ailleurs par `Forge.Api migrate` (service `forge-migrate` de docker-compose).
 - `payload` et `result` plafonnés (1 Mio) ; au-delà, passer par un artefact.
 - `artifacts` (F008) : métadonnées d'un contenu rangé dans le stockage d'artefacts sous `storage_key` (clé relative, propre au stockage). Ligne insérée une seule fois, une fois le contenu complet, et jamais mise à jour. `CHECK size_bytes >= 0` et `sha256 ~ '^[0-9a-f]{64}$'`. `file_name` : nom donné au téléversement (`X-Forge-Filename`), null sinon. `produced_by_job_id` → `jobs` avec `ON DELETE SET NULL` (l'artefact survit à la purge de son job) ; propriété fantôme d'EF, toujours null jusqu'au worker CSV (F013).
+- `workers` (F009) : une ligne par `worker_id`, jamais supprimée, mise à jour à chaque enregistrement (upsert) et désenregistrement. `job_types` (`text[]`) sans doublon, dans l'ordre de déclaration ; `labels` null si le worker n'en déclare pas ; `registered_at` = dernier enregistrement ; `last_heartbeat_at` = dernier signe de vie (enregistrement, puis heartbeat en F011), jamais null (migration `AddWorkerRegistration`, qui reprend `registered_at` pour les lignes existantes). Pas de `row_version` : le dernier enregistrement gagne.
 - Rétention (Q5, réponse du 2026-12-09) : jobs terminés conservés 30 jours, artefacts 7 jours ; purge livrée par F029.

@@ -2,7 +2,7 @@
   "openapi": "3.1.1",
   "info": {
     "title": "Forge API",
-    "description": "Public API of Forge, the distributed job execution engine: submit jobs, follow them, and exchange their files as artifacts.",
+    "description": "Public API of Forge, the distributed job execution engine: submit jobs, follow them, exchange their files as artifacts, and see the registered workers.",
     "version": "v1"
   },
   "paths": {
@@ -336,6 +336,28 @@
           },
           "304": {
             "description": "If-None-Match matches the ETag: the content is unchanged (artifacts are immutable)."
+          }
+        }
+      }
+    },
+    "/api/v1/workers": {
+      "get": {
+        "tags": [
+          "Workers"
+        ],
+        "summary": "List workers.",
+        "description": "Every worker registered through the worker protocol, Offline ones included, by id: its capabilities, its status and its latest sign of life. Not paginated.",
+        "operationId": "ListWorkers",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkerListResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -838,6 +860,90 @@
           }
         },
         "description": "Job accepted by `POST /api/v1/jobs`, new or found by its idempotency key."
+      },
+      "WorkerListResponse": {
+        "required": [
+          "items"
+        ],
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkerResponse"
+            },
+            "description": "Every registered worker, Offline ones included, by id."
+          }
+        },
+        "description": "The workers returned by `GET /api/v1/workers`."
+      },
+      "WorkerResponse": {
+        "required": [
+          "id",
+          "jobTypes",
+          "maxConcurrency",
+          "version",
+          "labels",
+          "status",
+          "registeredAt",
+          "lastHeartbeatAt"
+        ],
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Stable worker id, chosen by the worker."
+          },
+          "jobTypes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Job types the worker can execute (its capabilities), e.g. 'csv.transform'."
+          },
+          "maxConcurrency": {
+            "type": "integer",
+            "description": "Maximum number of jobs the worker executes concurrently.",
+            "format": "int32"
+          },
+          "version": {
+            "type": "string",
+            "description": "Version of the worker binary, as declared; may be empty."
+          },
+          "labels": {
+            "type": [
+              "null",
+              "object"
+            ],
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Key/value pairs declared by the worker (zone, os…); null when it declared none."
+          },
+          "status": {
+            "description": "Status of the worker. Informational: the leases decide who executes a job.",
+            "$ref": "#/components/schemas/WorkerStatus"
+          },
+          "registeredAt": {
+            "type": "string",
+            "description": "Time of the latest registration (latest start of the worker), UTC.",
+            "format": "date-time"
+          },
+          "lastHeartbeatAt": {
+            "type": "string",
+            "description": "Latest sign of life of the worker (registration or heartbeat), UTC.",
+            "format": "date-time"
+          }
+        },
+        "description": "A registered worker, as it declared itself at its latest registration."
+      },
+      "WorkerStatus": {
+        "enum": [
+          "Online",
+          "Draining",
+          "Offline"
+        ],
+        "description": "Status of a worker, from its registration, its deregistration or its heartbeats. Informational: the leases decide who executes a job."
       }
     }
   },
@@ -847,6 +953,9 @@
     },
     {
       "name": "Artifacts"
+    },
+    {
+      "name": "Workers"
     }
   ]
 }

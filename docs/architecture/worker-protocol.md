@@ -92,6 +92,12 @@ enum FailureKind {
 message FailJobResponse {}
 ```
 
+### 2.1 Enregistrement (F009)
+
+- `RegisterWorker` crée le worker ou, pour un `worker_id` déjà connu (redémarrage), remplace ses capacités, `max_concurrency`, `version` et `labels`. Dans les deux cas le worker passe `Online`, et `registered_at` comme `last_heartbeat_at` prennent l'instant de l'enregistrement. La réponse porte `lease_duration` et `heartbeat_interval` (configuration du Control Plane) ; `unknown_job_types` reste vide jusqu'au catalogue des types (F014).
+- Règles, toutes signalées ensemble en `INVALID_ARGUMENT` (détail `champ: message; …`) : `worker_id` de 1 à 128 caractères ASCII imprimables, pas uniquement des espaces ; au moins un `job_types`, chacun au format `domaine.action[.vN]` (doublons fusionnés, ordre de déclaration conservé) ; `max_concurrency` ≥ 1 ; `labels` aux bornes des labels de job (≤ 20, clé de 1 à 63 caractères, valeur ≤ 256). `version` est libre, vide permise.
+- `DeregisterWorker` passe le worker `Offline` sans libérer ses baux : ils expirent (F016). Le rejouer réussit ; un `worker_id` jamais enregistré ⇒ `NOT_FOUND`, un `worker_id` invalide ⇒ `INVALID_ARGUMENT`.
+
 ## 3. Codes d'erreur
 
 | Situation | Code gRPC | Réaction du worker |

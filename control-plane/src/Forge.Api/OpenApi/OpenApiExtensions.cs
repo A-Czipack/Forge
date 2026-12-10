@@ -30,7 +30,7 @@ public static class OpenApiExtensions
             {
                 document.Info.Title = "Forge API";
                 document.Info.Version = "v1";
-                document.Info.Description = "Public API of Forge, the distributed job execution engine: submit jobs, follow them, and exchange their files as artifacts.";
+                document.Info.Description = "Public API of Forge, the distributed job execution engine: submit jobs, follow them, exchange their files as artifacts, and see the registered workers.";
 
                 // The servers depend on the request (host, port): the exported contract must not.
                 document.Servers?.Clear();

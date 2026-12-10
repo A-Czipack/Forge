@@ -16,7 +16,7 @@ flowchart TB
 
 | Projet | Contenu | Dépend de |
 |---|---|---|
-| `Forge.Domain` | Agrégat `Job` (machine à états, tentatives, bail), `JobType`, erreurs métier, politique de retry. Aucune dépendance technique. | — |
+| `Forge.Domain` | Agrégat `Job` (machine à états, tentatives, bail), `JobType`, `Artifact`, `Worker`, erreurs métier, politique de retry. Aucune dépendance technique. | — |
 | `Forge.Application` | Cas d'usage : `SubmitJob`, `GetJob`, `ListJobs`, `CancelJob`, `RegisterWorker`, `LeaseJobs`, `Heartbeat`, `CompleteJob`, `FailJob`, `ReapExpiredLeases`. Interfaces des ports (`IForgeDbContext`, `IJobQueue`, `IArtifactStore`, `IClock`). | Domain, `Microsoft.EntityFrameworkCore` |
 | `Forge.Infrastructure` | Implémentations PostgreSQL (EF Core + SQL explicite pour la prise de bail), `LISTEN/NOTIFY`, stockage d'artefacts (fichiers puis S3), migrations. | Application, Domain |
 | `Forge.Api` | Endpoints REST (Minimal APIs), service gRPC `WorkerService`, `BackgroundService` (reaper, timeouts), configuration, OpenTelemetry, health checks. | tous |
@@ -37,6 +37,7 @@ Préfixe `/api/v1`, JSON, erreurs au format `application/problem+json` (RFC 9457
 | `POST` | `/jobs/{id}/cancel` | Demande d'annulation. → `202`, ou `409` si terminal. |
 | `POST` | `/artifacts` | Téléverser un fichier (flux). → `201 { id, uri, sizeBytes, sha256, contentType }`. |
 | `GET` | `/artifacts/{id}` | Télécharger un fichier (flux), `ETag` = sha256. |
+| `GET` | `/workers` | Workers enregistrés, leurs capacités et leur dernier signe de vie (diagnostic). |
 
 Soumission (F006, cas d'usage `SubmitJob`) :
 
@@ -59,6 +60,10 @@ Artefacts (F008, cas d'usage `UploadArtifact` et `DownloadArtifact`, [ADR-0009](
 - `GET /artifacts/{id}` → `200` en flux avec le `Content-Type` du téléversement, `Content-Length`, `ETag: "<sha256>"` (`If-None-Match` correspondant → `304`) et, si un nom de fichier a été donné, `Content-Disposition: attachment; filename=…; filename*=UTF-8''…`. `404` problem+json pour un identifiant inconnu ou qui n'est pas un UUID.
 - Un artefact est immuable : ni modification ni suppression par l'API (purge : F029). Deux téléversements du même contenu font deux artefacts.
 - Stockage : `IArtifactStore` (`Forge.Application`), implémenté par `FileSystemArtifactStore` sous `Artifacts:RootPath` (obligatoire, relatif à la racine de contenu de l'hôte ; inutile pour `Forge.Api migrate`). Le contenu est écrit dans `{racine}/.tmp/{id}.tmp` en calculant taille et SHA-256, vidé sur disque, puis renommé en `{racine}/{xx}/{id}` (`xx` : deux derniers chiffres hexadécimaux de l'identifiant) ; la ligne `artifacts` n'est insérée qu'ensuite. Une erreur, un dépassement ou une coupure du client supprime le temporaire ; un échec de l'insertion supprime le fichier final : un artefact visible a toujours son contenu complet. Les temporaires laissés par un plantage du Control Plane seront purgés par F029.
+
+Workers (F009, cas d'usage `ListWorkers`) :
+
+- `GET /workers` → `200 { items }` : tous les workers enregistrés, `Offline` compris, triés par `id` (ordre ordinal), sans filtre ni pagination. Chaque élément : `id`, `jobTypes`, `maxConcurrency`, `version`, `labels` (null s'il n'en a pas), `status` (`Online`, `Draining`, `Offline`), `registeredAt`, `lastHeartbeatAt`. Lecture seule : les workers s'enregistrent par le service gRPC (§3.2).
 
 Exemple de soumission :
 
@@ -84,7 +89,10 @@ Content-Type: application/json
 
 ### 3.2 Service gRPC workers
 
-Défini dans `contracts/proto/forge/v1/worker.proto` ; voir [worker-protocol.md](worker-protocol.md).
+Défini dans `contracts/proto/forge/v1/worker.proto` ; voir [worker-protocol.md](worker-protocol.md). Implémenté par `WorkerGrpcService` : `RegisterWorker` et `DeregisterWorker` depuis F009 (cas d'usage du même nom), les autres RPC répondent `UNIMPLEMENTED` jusqu'à F010 et F011.
+
+- Durées renvoyées à l'enregistrement : section `Workers`, `LeaseDuration` (défaut 30 s) et `HeartbeatInterval` (défaut 10 s), au format `hh:mm:ss` ; le démarrage échoue si une durée n'est pas positive ou si le heartbeat n'est pas plus court que le bail.
+- Enregistrements concurrents d'un même `worker_id` inconnu : la clé primaire n'en laisse passer qu'une insertion, les autres sont rejouées en réenregistrement. Pas de concurrence optimiste sur `workers` : le dernier enregistrement gagne.
 
 ## 4. Persistance
 

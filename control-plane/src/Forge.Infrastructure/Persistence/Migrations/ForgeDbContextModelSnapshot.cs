@@ -280,13 +280,13 @@ namespace Forge.Infrastructure.Persistence.Migrations
                         .HasAnnotation("Npgsql:StorageParameter:autovacuum_vacuum_scale_factor", 0.050000000000000003);
                 });
 
-            modelBuilder.Entity("workers", b =>
+            modelBuilder.Entity("Forge.Domain.Workers.Worker", b =>
                 {
                     b.Property<string>("Id")
                         .HasColumnType("text")
                         .HasColumnName("id");
 
-                    b.PrimitiveCollection<List<string>>("JobTypes")
+                    b.PrimitiveCollection<string[]>("JobTypes")
                         .IsRequired()
                         .HasColumnType("text[]")
                         .HasColumnName("job_types");
@@ -295,7 +295,7 @@ namespace Forge.Infrastructure.Persistence.Migrations
                         .HasColumnType("jsonb")
                         .HasColumnName("labels");
 
-                    b.Property<DateTimeOffset?>("LastHeartbeatAt")
+                    b.Property<DateTimeOffset>("LastHeartbeatAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("last_heartbeat_at");
 
@@ -322,6 +322,10 @@ namespace Forge.Infrastructure.Persistence.Migrations
 
                     b.ToTable("workers", null, t =>
                         {
+                            t.HasCheckConstraint("ck_workers_job_types", "cardinality(job_types) >= 1");
+
+                            t.HasCheckConstraint("ck_workers_max_concurrency", "max_concurrency >= 1");
+
                             t.HasCheckConstraint("ck_workers_status", "status IN ('Online', 'Draining', 'Offline')");
                         });
                 });
@@ -344,7 +348,7 @@ namespace Forge.Infrastructure.Persistence.Migrations
                         .IsRequired()
                         .HasConstraintName("fk_job_attempts_jobs_job_id");
 
-                    b.HasOne("workers", null)
+                    b.HasOne("Forge.Domain.Workers.Worker", null)
                         .WithMany()
                         .HasForeignKey("WorkerId")
                         .OnDelete(DeleteBehavior.Restrict)

@@ -52,8 +52,8 @@ internal sealed class JobTestData(ForgeApiDatabaseFactory factory)
         var db = scope.ServiceProvider.GetRequiredService<ForgeDbContext>();
         await db.Database.ExecuteSqlAsync(
             $"""
-            INSERT INTO workers (id, job_types, max_concurrency, version, status, registered_at)
-            VALUES ({WorkerId}, ARRAY['csv.transform'], 4, '1.0.0', 'Online', now())
+            INSERT INTO workers (id, job_types, max_concurrency, version, status, registered_at, last_heartbeat_at)
+            VALUES ({WorkerId}, ARRAY['csv.transform'], 4, '1.0.0', 'Online', now(), now())
             ON CONFLICT (id) DO NOTHING
             """,
             TestContext.Current.CancellationToken);

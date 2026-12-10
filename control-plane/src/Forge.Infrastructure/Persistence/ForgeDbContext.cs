@@ -1,6 +1,7 @@
 using Forge.Application;
 using Forge.Domain.Artifacts;
 using Forge.Domain.Jobs;
+using Forge.Domain.Workers;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
@@ -24,9 +25,6 @@ public sealed class ForgeDbContext(DbContextOptions<ForgeDbContext> options) : D
     /// </summary>
     public const string JobsChannel = "forge_jobs";
 
-    /// <summary>Shared-type entity of the <c>workers</c> table, without class until worker registration (F009).</summary>
-    internal const string Workers = "workers";
-
     private static readonly string[] _jobStatuses = ["Queued", "Running", "Succeeded", "Failed", "Cancelled"];
     private static readonly string[] _attemptOutcomes = ["Running", "Succeeded", "Retryable", "Fatal", "Cancelled", "LeaseExpired", "Timeout"];
     private static readonly string[] _workerStatuses = ["Online", "Draining", "Offline"];
@@ -34,6 +32,8 @@ public sealed class ForgeDbContext(DbContextOptions<ForgeDbContext> options) : D
     public DbSet<Job> Jobs => Set<Job>();
 
     public DbSet<Artifact> Artifacts => Set<Artifact>();
+
+    public DbSet<Worker> Workers => Set<Worker>();
 
     /// <summary>Provider options shared by the application and the design-time tooling.</summary>
     public static void Configure(DbContextOptionsBuilder options, string connectionString)
@@ -129,13 +129,14 @@ public sealed class ForgeDbContext(DbContextOptions<ForgeDbContext> options) : D
         configurationBuilder.Properties<JobType>().HaveConversion<JobTypeConverter>();
         configurationBuilder.Properties<JobStatus>().HaveConversion<string>();
         configurationBuilder.Properties<AttemptOutcome>().HaveConversion<string>();
+        configurationBuilder.Properties<WorkerStatus>().HaveConversion<string>();
     }
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         ConfigureJobs(modelBuilder.Entity<Job>());
         ConfigureAttempts(modelBuilder.Entity<Attempt>());
-        ConfigureWorkers(modelBuilder.SharedTypeEntity<Dictionary<string, object>>(Workers));
+        ConfigureWorkers(modelBuilder.Entity<Worker>());
         ConfigureArtifacts(modelBuilder.Entity<Artifact>());
     }
 
@@ -249,27 +250,36 @@ public sealed class ForgeDbContext(DbContextOptions<ForgeDbContext> options) : D
             .HasDatabaseName("ux_job_attempts_job_id_attempt")
             .IsUnique();
 
-        attempt.HasOne(Workers, navigationName: null)
+        attempt.HasOne<Worker>()
             .WithMany()
             .HasForeignKey(nameof(Attempt.WorkerId))
             .HasConstraintName("fk_job_attempts_workers_worker_id")
             .OnDelete(DeleteBehavior.Restrict);
     }
 
-    private static void ConfigureWorkers(EntityTypeBuilder<Dictionary<string, object>> worker)
+    private static void ConfigureWorkers(EntityTypeBuilder<Worker> worker)
     {
         worker.ToTable("workers", table =>
-            table.HasCheckConstraint("ck_workers_status", InList("status", _workerStatuses)));
+        {
+            table.HasCheckConstraint("ck_workers_status", InList("status", _workerStatuses));
+            table.HasCheckConstraint("ck_workers_job_types", "cardinality(job_types) >= 1");
+            table.HasCheckConstraint("ck_workers_max_concurrency", "max_concurrency >= 1");
+        });
 
-        worker.IndexerProperty<string>("Id");
-        worker.IndexerProperty<List<string>>("JobTypes").IsRequired();
-        worker.IndexerProperty<int>("MaxConcurrency");
-        worker.IndexerProperty<string>("Version").IsRequired();
-        worker.IndexerProperty<string?>("Labels").HasColumnType("jsonb");
-        worker.IndexerProperty<string>("Status").IsRequired();
-        worker.IndexerProperty<DateTimeOffset>("RegisteredAt");
-        worker.IndexerProperty<DateTimeOffset?>("LastHeartbeatAt");
-        worker.HasKey("Id");
+        worker.HasKey(w => w.Id);
+        worker.Property(w => w.Id).ValueGeneratedNever();
+        worker.PrimitiveCollection(w => w.JobTypes)
+            .HasColumnType("text[]")
+            .IsRequired()
+            .ElementType(type => type.HasConversion<JobTypeConverter>());
+        worker.Property(w => w.MaxConcurrency);
+        worker.Property(w => w.Version);
+        worker.Property(w => w.Labels)
+            .HasColumnType("jsonb")
+            .HasConversion((ValueConverter)new LabelsConverter(), new LabelsComparer());
+        worker.Property(w => w.Status);
+        worker.Property(w => w.RegisteredAt);
+        worker.Property(w => w.LastHeartbeatAt);
     }
 
     private static void ConfigureArtifacts(EntityTypeBuilder<Artifact> artifact)

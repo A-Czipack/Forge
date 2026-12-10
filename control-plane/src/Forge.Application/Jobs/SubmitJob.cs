@@ -31,11 +31,11 @@ public sealed class SubmitJob(IForgeDbContext db, IClock clock)
     /// <summary>Maximum size of the payload, as UTF-8 JSON: 1 MiB. Larger data goes through an artifact.</summary>
     public const int MaxPayloadBytes = 1024 * 1024;
 
-    public const int MaxLabels = 20;
+    public const int MaxLabels = LabelRules.MaxCount;
 
-    public const int MaxLabelKeyLength = 63;
+    public const int MaxLabelKeyLength = LabelRules.MaxKeyLength;
 
-    public const int MaxLabelValueLength = 256;
+    public const int MaxLabelValueLength = LabelRules.MaxValueLength;
 
     public const int MaxIdempotencyKeyLength = 255;
 
@@ -133,7 +133,7 @@ public sealed class SubmitJob(IForgeDbContext db, IClock clock)
             errors.Add(Fields.TimeoutSeconds, $"The timeout must be between {MinTimeoutSeconds} and {MaxTimeoutSeconds} seconds.");
         }
 
-        var labels = ValidateLabels(command.Labels, errors);
+        var labels = LabelRules.Validate(command.Labels, Fields.Labels, errors);
         ValidateIdempotencyKey(command.IdempotencyKey, errors);
 
         return errors.Count == 0
@@ -144,38 +144,6 @@ public sealed class SubmitJob(IForgeDbContext db, IClock clock)
                 command.TimeoutSeconds is { } seconds ? TimeSpan.FromSeconds(seconds) : null,
                 labels)
             : null;
-    }
-
-    private static Dictionary<string, string>? ValidateLabels(IReadOnlyDictionary<string, string?>? labels, ValidationErrors errors)
-    {
-        if (labels is null || labels.Count == 0)
-        {
-            return null;
-        }
-
-        if (labels.Count > MaxLabels)
-        {
-            errors.Add(Fields.Labels, $"At most {MaxLabels} labels are allowed.");
-        }
-
-        var valid = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var (key, value) in labels)
-        {
-            if (string.IsNullOrWhiteSpace(key) || key.Length > MaxLabelKeyLength)
-            {
-                errors.Add(Fields.Labels, $"The label key '{key}' must have 1 to {MaxLabelKeyLength} characters, not only spaces.");
-            }
-            else if (value is null || value.Length > MaxLabelValueLength)
-            {
-                errors.Add(Fields.Labels, $"The value of the label '{key}' must be a string of at most {MaxLabelValueLength} characters.");
-            }
-            else
-            {
-                valid.Add(key, value);
-            }
-        }
-
-        return valid;
     }
 
     private static void ValidateIdempotencyKey(string? key, ValidationErrors errors)
