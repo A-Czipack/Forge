@@ -12,7 +12,7 @@
           "Jobs"
         ],
         "summary": "Submit a job.",
-        "description": "Persists the job, queued, before answering 202 with its Location. With an Idempotency-Key already used by the client: 200 and the existing job when the submission is the same (same type, payload as JSON, maxAttempts, timeoutSeconds and labels, defaults applied), 409 otherwise.",
+        "description": "Persists the job, queued, before answering 202 with its Location. The job type must be in the catalogue (GET /api/v1/job-types), which gives the defaults of maxAttempts and timeoutSeconds and the bounds of maxAttempts and of the payload size; otherwise 400 with the extension code 'unknown_job_type'. With an Idempotency-Key already used by the client: 200 and the existing job when the submission is the same (same type, payload as JSON, maxAttempts, timeoutSeconds and labels, defaults applied), 409 otherwise.",
         "operationId": "SubmitJob",
         "parameters": [
           {
@@ -369,6 +369,28 @@
           }
         }
       }
+    },
+    "/api/v1/job-types": {
+      "get": {
+        "tags": [
+          "Job types"
+        ],
+        "summary": "List job types.",
+        "description": "The job type catalogue, by type: the job types a submission may use, their defaults and bounds, and the number of online workers declaring each. Job types declared by workers but missing from the catalogue are not listed. Not paginated.",
+        "operationId": "ListJobTypes",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobTypeListResponse"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -614,7 +636,7 @@
               "null",
               "integer"
             ],
-            "description": "Maximum duration of an attempt, in seconds; null when none was given.",
+            "description": "Maximum duration of an attempt, in seconds; null when neither the submission nor its job type gave one.",
             "format": "int32"
           },
           "attemptCount": {
@@ -760,6 +782,68 @@
         },
         "description": "A job in a list: its state, without payload, result, error or attempts (see `GET /api/v1/jobs/{id}`)."
       },
+      "JobTypeListResponse": {
+        "required": [
+          "items"
+        ],
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/JobTypeResponse"
+            },
+            "description": "Every job type of the catalogue, by type."
+          }
+        },
+        "description": "The job types returned by `GET /api/v1/job-types`."
+      },
+      "JobTypeResponse": {
+        "required": [
+          "type",
+          "defaultMaxAttempts",
+          "maxMaxAttempts",
+          "defaultTimeoutSeconds",
+          "maxPayloadBytes",
+          "onlineWorkers"
+        ],
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Name of the job type, e.g. 'csv.transform'."
+          },
+          "defaultMaxAttempts": {
+            "type": "integer",
+            "description": "Maximum number of attempts of a job whose submission gives none.",
+            "format": "int32"
+          },
+          "maxMaxAttempts": {
+            "type": "integer",
+            "description": "Highest maxAttempts a submission may ask for.",
+            "format": "int32"
+          },
+          "defaultTimeoutSeconds": {
+            "type": [
+              "null",
+              "integer"
+            ],
+            "description": "Timeout of an attempt, in seconds, of a job whose submission gives none; null for none.",
+            "format": "int32"
+          },
+          "maxPayloadBytes": {
+            "type": "integer",
+            "description": "Maximum size of a payload, as UTF-8 JSON, in bytes.",
+            "format": "int32"
+          },
+          "onlineWorkers": {
+            "type": "integer",
+            "description": "Number of Online workers declaring the job type. Informational: a worker stopped without deregistering stays Online.",
+            "format": "int32"
+          }
+        },
+        "description": "A job type of the catalogue."
+      },
       "JsonObject": {
         "type": "object",
         "description": "A JSON object."
@@ -809,10 +893,10 @@
         "properties": {
           "type": {
             "type": "string",
-            "description": "Job type, formatted 'domain.action[.vN]' in lower case (at most 64 characters), e.g. 'csv.transform'."
+            "description": "Job type, formatted 'domain.action[.vN]' in lower case (at most 64 characters), e.g. 'csv.transform'. Must be in the catalogue (GET /api/v1/job-types)."
           },
           "payload": {
-            "description": "Input parameters of the job: a JSON object of at most 1 MiB. Larger data goes through an artifact.",
+            "description": "Input parameters of the job: a JSON object of at most the maxPayloadBytes of its job type (1 MiB at most). Larger data goes through an artifact.",
             "$ref": "#/components/schemas/JsonObject"
           },
           "maxAttempts": {
@@ -820,7 +904,7 @@
               "null",
               "integer"
             ],
-            "description": "Maximum number of attempts, from 1 to 10. Default: 3.",
+            "description": "Maximum number of attempts, from 1 to the maxMaxAttempts of the job type. Default: the defaultMaxAttempts of the job type.",
             "format": "int32"
           },
           "timeoutSeconds": {
@@ -828,7 +912,7 @@
               "null",
               "integer"
             ],
-            "description": "Maximum duration of an attempt, in seconds, from 1 to 86400. Default: none.",
+            "description": "Maximum duration of an attempt, in seconds, from 1 to 86400. Default: the defaultTimeoutSeconds of the job type, if any.",
             "format": "int32"
           },
           "labels": {
@@ -964,6 +1048,9 @@
     },
     {
       "name": "Workers"
+    },
+    {
+      "name": "Job types"
     }
   ]
 }

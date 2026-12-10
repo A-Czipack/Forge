@@ -1,11 +1,13 @@
 using System.Text.Json.Serialization;
 using Forge.Api.Artifacts;
 using Forge.Api.Jobs;
+using Forge.Api.JobTypes;
 using Forge.Api.OpenApi;
 using Forge.Api.Workers;
 using Forge.Application;
 using Forge.Application.Artifacts;
 using Forge.Application.Jobs;
+using Forge.Application.JobTypes;
 using Forge.Application.Workers;
 using Forge.Infrastructure;
 using Forge.Infrastructure.Artifacts;
@@ -45,6 +47,13 @@ var workerSettings = new WorkerSettings
 };
 workerSettings.Validate();
 
+// The migrations need no job type catalogue.
+if (!migrateOnly)
+{
+    var jobTypes = builder.Configuration.GetSection(JobTypeCatalog.Section).Get<Dictionary<string, JobTypeSettings?>>();
+    builder.Services.AddSingleton(JobTypeCatalog.Create(jobTypes));
+}
+
 builder.Services.AddForgePersistence(connectionString);
 if (!string.IsNullOrWhiteSpace(artifactsRoot))
 {
@@ -63,6 +72,7 @@ builder.Services.AddScoped<DownloadArtifact>();
 builder.Services.AddScoped<RegisterWorker>();
 builder.Services.AddScoped<DeregisterWorker>();
 builder.Services.AddScoped<ListWorkers>();
+builder.Services.AddScoped<ListJobTypes>();
 builder.Services.AddScoped<LeaseJobs>();
 builder.Services.AddScoped<Heartbeat>();
 builder.Services.AddScoped<CompleteJob>();
@@ -101,6 +111,7 @@ app.MapOpenApi();
 app.MapJobEndpoints();
 app.MapArtifactEndpoints();
 app.MapWorkerEndpoints();
+app.MapJobTypeEndpoints();
 app.MapGrpcService<WorkerGrpcService>();
 
 await app.RunAsync();

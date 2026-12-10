@@ -14,5 +14,6 @@ public sealed class ForgeApiFactory : WebApplicationFactory<Program>
         builder.UseEnvironment("Testing");
         builder.UseSetting("ConnectionStrings:Forge", "Host=localhost;Database=forge-api-tests");
         builder.UseSetting("Artifacts:RootPath", Path.Combine(Path.GetTempPath(), "forge-api-tests", "unused-artifacts"));
+        TestJobTypes.Configure(builder);
     }
 }

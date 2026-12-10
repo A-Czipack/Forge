@@ -65,6 +65,34 @@ public sealed class WorkerGrpcServiceTests(ForgeApiDatabaseFactory factory) : ID
     }
 
     [Fact]
+    public async Task A_worker_declaring_foo_bar_is_registered_and_told_that_foo_bar_is_not_in_the_catalogue()
+    {
+        var id = NewWorkerId();
+
+        var response = await _client.RegisterWorkerAsync(Request(id, ["foo.bar"]));
+
+        Assert.Equal(["foo.bar"], response.UnknownJobTypes);
+        var worker = await LoadAsync(id);
+        Assert.Equal(WorkerStatus.Online, worker.Status);
+        Assert.Equal(["foo.bar"], worker.JobTypes.Select(type => type.Value));
+    }
+
+    [Fact]
+    public async Task Only_the_job_types_missing_from_the_catalogue_are_returned_in_the_declared_order_without_duplicates()
+    {
+        var id = NewWorkerId();
+
+        var response = await _client.RegisterWorkerAsync(
+            Request(id, ["sql.query", "csv.transform", "foo.bar", "sql.query", TestJobTypes.Other]));
+
+        Assert.Equal(["sql.query", "foo.bar"], response.UnknownJobTypes);
+
+        // A registration again reports them again: the catalogue may have changed meanwhile.
+        var again = await _client.RegisterWorkerAsync(Request(id, ["csv.transform", "foo.bar"]));
+        Assert.Equal(["foo.bar"], again.UnknownJobTypes);
+    }
+
+    [Fact]
     public async Task The_lease_duration_and_heartbeat_interval_come_from_the_configuration()
     {
         await using var configured = factory.WithWebHostBuilder(builder =>

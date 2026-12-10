@@ -13,7 +13,7 @@ namespace Forge.Api.Workers;
 
 /// <summary>
 /// gRPC service called by workers (<c>forge.v1.WorkerService</c>, docs/architecture/worker-protocol.md).
-/// <c>RegisterWorker</c> and <c>DeregisterWorker</c> are served since F009, <c>LeaseJobs</c> since F010, <c>Heartbeat</c>,
+/// <c>RegisterWorker</c> and <c>DeregisterWorker</c> are served since F009 (<c>unknown_job_types</c> since F014), <c>LeaseJobs</c> since F010, <c>Heartbeat</c>,
 /// <c>CompleteJob</c> and <c>FailJob</c> since F011.
 /// </summary>
 internal sealed partial class WorkerGrpcService(
@@ -39,11 +39,18 @@ internal sealed partial class WorkerGrpcService(
             case WorkerRegistered registered:
                 var worker = registered.Worker;
                 LogRegistered(worker.Id, worker.JobTypes, worker.MaxConcurrency, worker.Version);
-                return new RegisterWorkerResponse
+                if (registered.UnknownJobTypes.Count > 0)
+                {
+                    LogUnknownJobTypes(worker.Id, registered.UnknownJobTypes);
+                }
+
+                var registration = new RegisterWorkerResponse
                 {
                     LeaseDuration = Duration.FromTimeSpan(registered.LeaseDuration),
                     HeartbeatInterval = Duration.FromTimeSpan(registered.HeartbeatInterval),
                 };
+                registration.UnknownJobTypes.Add(registered.UnknownJobTypes.Select(type => type.Value));
+                return registration;
 
             case WorkerRegistrationInvalid invalid:
                 throw InvalidArgument("The worker registration is invalid", invalid.Errors);
@@ -254,6 +261,9 @@ internal sealed partial class WorkerGrpcService(
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Worker {WorkerId} registered: job types {JobTypes}, max concurrency {MaxConcurrency}, version '{Version}'.")]
     private partial void LogRegistered(string workerId, IEnumerable<JobType> jobTypes, int maxConcurrency, string version);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Worker {WorkerId} declared job types missing from the catalogue: {JobTypes}. No job of these types is accepted.")]
+    private partial void LogUnknownJobTypes(string workerId, IEnumerable<JobType> jobTypes);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Worker {WorkerId} deregistered.")]
     private partial void LogDeregistered(string workerId);

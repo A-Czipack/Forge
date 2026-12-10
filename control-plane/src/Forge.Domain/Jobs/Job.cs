@@ -49,7 +49,7 @@ public sealed class Job
     /// <summary>Maximum number of attempts, at least 1.</summary>
     public int MaxAttempts { get; }
 
-    /// <summary>Maximum duration of an attempt, if the client set one (enforced by F020).</summary>
+    /// <summary>Maximum duration of an attempt, set by the client or by default by its job type (enforced by F020).</summary>
     public TimeSpan? Timeout { get; }
 
     /// <summary>Free key/value pairs set by the client to classify the job; null when it gave none.</summary>

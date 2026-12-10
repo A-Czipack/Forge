@@ -12,7 +12,7 @@ public sealed record JobResponse(
     [property: Description("Input parameters of the job, as submitted.")] JsonElement Payload,
     [property: Description("Key/value pairs classifying the job, as submitted; null when it has none.")] IReadOnlyDictionary<string, string>? Labels,
     [property: Description("Maximum number of attempts.")] int MaxAttempts,
-    [property: Description("Maximum duration of an attempt, in seconds; null when none was given.")] int? TimeoutSeconds,
+    [property: Description("Maximum duration of an attempt, in seconds; null when neither the submission nor its job type gave one.")] int? TimeoutSeconds,
     [property: Description("Number of attempts started so far.")] int AttemptCount,
     [property: Description("True when a cancellation was requested while the job was running.")] bool CancelRequested,
     [property: Description("Submission time, UTC.")] DateTimeOffset CreatedAt,

@@ -16,8 +16,8 @@ public sealed record CompleteJobCommand(string? LeaseId, JsonElement? Result);
 /// </summary>
 public sealed class CompleteJob(IForgeDbContext db, IClock clock)
 {
-    /// <summary>Maximum size of the result, as compact UTF-8 JSON: 1 MiB, as the payload.</summary>
-    public const int MaxResultBytes = SubmitJob.MaxPayloadBytes;
+    /// <summary>Maximum size of the result, as compact UTF-8 JSON: 1 MiB, the ceiling of a payload.</summary>
+    public const int MaxResultBytes = JobTypes.JobTypeCatalog.PayloadBytesCeiling;
 
     /// <summary>Field names of the errors, as in the worker protocol (<c>CompleteJobRequest</c>).</summary>
     public static class Fields

@@ -201,7 +201,8 @@ public sealed class LeaseJobsTests(ForgeApiDatabaseFactory factory) : IDisposabl
     [Fact]
     public async Task A_job_submitted_during_a_long_poll_is_leased_to_the_waiting_worker_in_less_than_500_ms()
     {
-        var type = NewJobType();
+        // A type of the catalogue, submitted by no other test.
+        var type = TestJobTypes.LeaseWakeUp;
         var workerId = await RegisterAsync(type);
         using var http = factory.CreateClient();
 
