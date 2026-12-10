@@ -105,6 +105,20 @@ message FailJobResponse {}
 - Erreurs : `worker_id` jamais enregistré ou worker `Offline` (désenregistré) ⇒ `NOT_FOUND` (se réenregistrer) ; `worker_id` invalide, `max_jobs = 0`, `wait_timeout` négatif ou mal formé ⇒ `INVALID_ARGUMENT` (toutes les règles ensemble, comme `RegisterWorker`).
 - Un appel annulé (deadline) se termine aussitôt côté serveur ; il est sans effet s'il n'avait encore pris aucun job, sinon les jobs pris expirent avec leur bail (F016). Garder une deadline d'appel supérieure à `wait_timeout`.
 
+### 2.3 Heartbeat (F011)
+
+- Un seul `Heartbeat` par worker pour tous ses baux, toutes les `heartbeat_interval`. Chaque bail encore détenu (bail courant et non expiré d'un job `Running`, accordé à ce worker) est prolongé jusqu'à l'instant du heartbeat + `lease_duration` (jamais raccourci) ; `extended_until` porte cette échéance, absent si aucun bail n'est prolongé (liste vide comprise).
+- `lost` liste, tels qu'envoyés et dans l'ordre de la requête (doublons fusionnés), les `lease_id` mal formés, inconnus, expirés, d'une tentative terminée ou détenus par un autre worker : le worker abandonne le travail et son résultat. Aucun n'est prolongé.
+- Le heartbeat met à jour `last_heartbeat_at` du worker, même sans bail. `cancel_requested` reste vide jusqu'à l'annulation (F019) ; `progress` et `message` sont ignorés jusqu'à F021.
+- Erreurs : `worker_id` jamais enregistré ou worker `Offline` ⇒ `NOT_FOUND` (aucun bail prolongé, se réenregistrer) ; `worker_id` invalide ⇒ `INVALID_ARGUMENT`.
+
+### 2.4 Issue d'une tentative (F011)
+
+- `CompleteJob` sous le bail courant et non expiré : job et tentative `Succeeded`, `result` enregistré (absent ⇒ objet vide `{}`). Le résultat est plafonné à 1 Mio (JSON UTF-8 compact) : au-delà, le worker le dépose en artefact et renvoie sa référence `artifact://…` ([ADR-0009](../adr/0009-donnees-volumineuses-par-reference.md)). Les nombres NaN et infinis d'un `Struct` sont enregistrés comme les chaînes `"NaN"`, `"Infinity"`, `"-Infinity"`.
+- `FailJob` sous le bail courant et non expiré : la tentative prend l'issue `kind` et l'erreur (`error_code`, `error_message`), qui devient la dernière erreur du job. `RETRYABLE` ⇒ job remis en file aussitôt (`available_at` = maintenant, backoff en F017) s'il reste des tentatives, sinon `Failed` ; `FATAL` ⇒ `Failed` ; `CANCELLED` n'est accepté qu'après une demande d'annulation (F019), sinon `FAILED_PRECONDITION`. Le message est tronqué à 4 096 caractères.
+- Validation (`INVALID_ARGUMENT`, toutes les règles ensemble, job inchangé) : `lease_id` qui n'est pas un UUID (`xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`), `result` de plus de 1 Mio ou contenant une valeur sans type, `kind` absent ou inconnu, `error_code` vide ou de plus de 128 caractères.
+- Fencing et idempotence : voir §3. Rejouer le même appel sous le même `lease_id` avec la même issue réussit sans nouvelle transition (le résultat et l'erreur enregistrés la première fois sont conservés) ; une autre issue sous ce bail, un bail expiré, obsolète ou inconnu ⇒ `FAILED_PRECONDITION`, job inchangé.
+
 ## 3. Codes d'erreur
 
 | Situation | Code gRPC | Réaction du worker |

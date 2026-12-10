@@ -253,15 +253,6 @@ public sealed class WorkerGrpcServiceTests(ForgeApiDatabaseFactory factory) : ID
         }
     }
 
-    [Fact]
-    public async Task The_rpcs_of_the_next_features_are_not_implemented_yet()
-    {
-        var exception = await Assert.ThrowsAsync<RpcException>(() =>
-            _client.HeartbeatAsync(new HeartbeatRequest { WorkerId = NewWorkerId() }));
-
-        Assert.Equal(StatusCode.Unimplemented, exception.StatusCode);
-    }
-
     internal static string NewWorkerId() => $"worker-{Guid.NewGuid():N}";
 
     internal static RegisterWorkerRequest Request(

@@ -1,22 +1,28 @@
+using System.Text.Json;
 using Forge.Application.Jobs;
 using Forge.Application.Workers;
 using Forge.Contracts.V1;
 using Forge.Domain.Jobs;
+using Google.Protobuf;
 using Google.Protobuf.WellKnownTypes;
 using Grpc.Core;
+using FailureKind = Forge.Contracts.V1.FailureKind;
 using Job = Forge.Domain.Jobs.Job;
 
 namespace Forge.Api.Workers;
 
 /// <summary>
 /// gRPC service called by workers (<c>forge.v1.WorkerService</c>, docs/architecture/worker-protocol.md).
-/// <c>RegisterWorker</c> and <c>DeregisterWorker</c> are served since F009, <c>LeaseJobs</c> since F010; the other RPCs
-/// answer <c>UNIMPLEMENTED</c> (inherited behaviour) until F011.
+/// <c>RegisterWorker</c> and <c>DeregisterWorker</c> are served since F009, <c>LeaseJobs</c> since F010, <c>Heartbeat</c>,
+/// <c>CompleteJob</c> and <c>FailJob</c> since F011.
 /// </summary>
 internal sealed partial class WorkerGrpcService(
     RegisterWorker registerWorker,
     DeregisterWorker deregisterWorker,
     LeaseJobs leaseJobs,
+    Heartbeat heartbeat,
+    CompleteJob completeJob,
+    FailJob failJob,
     ILogger<WorkerGrpcService> logger) : WorkerService.WorkerServiceBase
 {
     public override async Task<RegisterWorkerResponse> RegisterWorker(RegisterWorkerRequest request, ServerCallContext context)
@@ -98,6 +104,108 @@ internal sealed partial class WorkerGrpcService(
         }
     }
 
+    /// <summary>
+    /// Extends the leases the worker still holds and lists the lost ones. <c>cancel_requested</c> stays empty until
+    /// cancellation (F019).
+    /// </summary>
+    public override async Task<HeartbeatResponse> Heartbeat(HeartbeatRequest request, ServerCallContext context)
+    {
+        var command = new HeartbeatCommand(request.WorkerId, [.. request.Leases.Select(lease => lease.LeaseId)]);
+        switch (await heartbeat.ExecuteAsync(command, context.CancellationToken))
+        {
+            case HeartbeatRecorded recorded:
+                if (recorded.Lost.Count > 0)
+                {
+                    LogLeasesLost(request.WorkerId, recorded.Lost);
+                }
+
+                var response = new HeartbeatResponse
+                {
+                    ExtendedUntil = recorded.ExtendedUntil is { } until ? Timestamp.FromDateTimeOffset(until) : null,
+                };
+                response.Lost.Add(recorded.Lost);
+                return response;
+
+            case HeartbeatWorkerNotFound notFound:
+                throw new RpcException(new Status(
+                    StatusCode.NotFound,
+                    $"No online worker is registered with the id '{notFound.WorkerId}': register it again."));
+
+            case HeartbeatInvalid invalid:
+                throw InvalidArgument("The heartbeat is invalid", invalid.Errors);
+
+            default:
+                throw new InvalidOperationException("Unexpected heartbeat result.");
+        }
+    }
+
+    public override async Task<CompleteJobResponse> CompleteJob(CompleteJobRequest request, ServerCallContext context)
+    {
+        var command = new CompleteJobCommand(request.LeaseId, ToJson(request.Result));
+        var outcome = Report(await completeJob.ExecuteAsync(command, context.CancellationToken), "completion");
+        if (!outcome.Replayed)
+        {
+            LogCompleted(outcome.Job.Id, request.LeaseId);
+        }
+
+        return new CompleteJobResponse();
+    }
+
+    public override async Task<FailJobResponse> FailJob(FailJobRequest request, ServerCallContext context)
+    {
+        Domain.Jobs.FailureKind? kind = request.Kind switch
+        {
+            FailureKind.Retryable => Domain.Jobs.FailureKind.Retryable,
+            FailureKind.Fatal => Domain.Jobs.FailureKind.Fatal,
+            FailureKind.Cancelled => Domain.Jobs.FailureKind.Cancelled,
+            _ => null,
+        };
+        var command = new FailJobCommand(request.LeaseId, kind, request.ErrorCode, request.ErrorMessage);
+        var outcome = Report(await failJob.ExecuteAsync(command, context.CancellationToken), "failure");
+        if (!outcome.Replayed)
+        {
+            LogFailed(outcome.Job.Id, request.LeaseId, kind!.Value, request.ErrorCode, outcome.Job.Status);
+        }
+
+        return new FailJobResponse();
+    }
+
+    /// <summary>The recorded outcome, or the gRPC error of a rejected one: fencing is <c>FAILED_PRECONDITION</c>.</summary>
+    private static JobOutcomeRecorded Report(ReportJobOutcomeResult result, string what) => result switch
+    {
+        JobOutcomeRecorded recorded => recorded,
+        JobLeaseRejected rejected => throw new RpcException(new Status(
+            StatusCode.FailedPrecondition,
+            $"The {what} is refused: {rejected.Reason} Abandon the result.")),
+        JobOutcomeInvalid invalid => throw InvalidArgument($"The {what} is invalid", invalid.Errors),
+        _ => throw new InvalidOperationException($"Unexpected {what} result."),
+    };
+
+    /// <summary>The result of a job as JSON; null when the worker sent none.</summary>
+    private static JsonElement? ToJson(Struct? result)
+    {
+        if (result is null)
+        {
+            return null;
+        }
+
+        string json;
+        try
+        {
+            json = JsonFormatter.Default.Format(result);
+        }
+        catch (InvalidOperationException)
+        {
+            // A value without kind (NaN and infinities are written as the strings "NaN", "Infinity", "-Infinity").
+            throw InvalidArgument(
+                "The completion is invalid",
+                new Dictionary<string, string[]> { [Application.Jobs.CompleteJob.Fields.Result] = ["The result is not valid JSON."] });
+        }
+
+        using var document = JsonDocument.Parse(json);
+        return document.RootElement.Clone();
+    }
+
     private static TimeSpan? ToTimeSpan(Duration? duration)
     {
         if (duration is null)
@@ -152,4 +260,13 @@ internal sealed partial class WorkerGrpcService(
 
     [LoggerMessage(Level = LogLevel.Debug, Message = "Leased {Count} jobs to worker {WorkerId}.")]
     private partial void LogLeased(string workerId, int count);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Worker {WorkerId} lost the leases {LeaseIds}.")]
+    private partial void LogLeasesLost(string workerId, IEnumerable<string> leaseIds);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Job {JobId} succeeded under the lease {LeaseId}.")]
+    private partial void LogCompleted(JobId jobId, string leaseId);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Job {JobId} failed under the lease {LeaseId} ({Kind} {ErrorCode}): now {Status}.")]
+    private partial void LogFailed(JobId jobId, string leaseId, Domain.Jobs.FailureKind kind, string errorCode, JobStatus status);
 }

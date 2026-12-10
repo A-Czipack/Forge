@@ -89,10 +89,11 @@ Content-Type: application/json
 
 ### 3.2 Service gRPC workers
 
-Défini dans `contracts/proto/forge/v1/worker.proto` ; voir [worker-protocol.md](worker-protocol.md). Implémenté par `WorkerGrpcService` : `RegisterWorker` et `DeregisterWorker` depuis F009, `LeaseJobs` depuis F010 (cas d'usage du même nom), les autres RPC répondent `UNIMPLEMENTED` jusqu'à F011.
+Défini dans `contracts/proto/forge/v1/worker.proto` ; voir [worker-protocol.md](worker-protocol.md). Implémenté par `WorkerGrpcService` : `RegisterWorker` et `DeregisterWorker` depuis F009, `LeaseJobs` depuis F010, `Heartbeat`, `CompleteJob` et `FailJob` depuis F011, chacun par le cas d'usage du même nom.
 
 - Durées renvoyées à l'enregistrement : section `Workers`, `LeaseDuration` (défaut 30 s) et `HeartbeatInterval` (défaut 10 s), au format `hh:mm:ss` ; le démarrage échoue si une durée n'est pas positive ou si le heartbeat n'est pas plus court que le bail.
 - Enregistrements concurrents d'un même `worker_id` inconnu : la clé primaire n'en laisse passer qu'une insertion, les autres sont rejouées en réenregistrement. Pas de concurrence optimiste sur `workers` : le dernier enregistrement gagne.
+- `Heartbeat`, `CompleteJob` et `FailJob` (F011) retrouvent le job par sa tentative (`job_attempts.lease_id`, clé primaire), puis appliquent la transition du domaine (`ExtendLease`, `Complete`, `Fail`), qui porte le fencing et l'idempotence. Un conflit de concurrence optimiste (par exemple un heartbeat pendant la fin d'un de ses jobs) est repris depuis une nouvelle lecture, jusqu'à 5 essais (`OptimisticConcurrency`).
 
 ## 4. Persistance
 
