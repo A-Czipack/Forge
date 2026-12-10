@@ -5,9 +5,17 @@ Source de vérité des échanges entre les composants de Forge ([ADR-0002](../do
 | Chemin | Contenu | Consommé par |
 |---|---|---|
 | `proto/forge/v1/worker.proto` | Protocole gRPC worker ↔ Control Plane ([worker-protocol.md](../docs/architecture/worker-protocol.md)) | `Forge.Api` (serveur, `Grpc.Tools`), crate `forge-proto` (client, `tonic-prost-build` + `protox`) |
-| `openapi/` | API REST publique, générée depuis le Control Plane (F006) | applications clientes |
+| `openapi/forge-api.v1.json` | API REST publique (OpenAPI 3.1), générée depuis le Control Plane (F006) | applications clientes |
 
-Le code est **généré au build** des deux côtés et n'est jamais commité.
+Le code issu du `.proto` est **généré au build** des deux côtés et n'est jamais commité. Le contrat OpenAPI, lui, est commité : c'est le document que publie `Forge.Api` (`GET /openapi/v1.json`).
+
+## Contrat OpenAPI
+
+Le test `OpenApiContractTests` (`Forge.Api.Tests`) échoue si le document servi par l'API diffère du fichier commité. Après une évolution voulue de l'API (rétrocompatible au sein de `v1` : on ajoute, on ne renomme ni ne supprime), régénérer le fichier puis le commiter :
+
+```powershell
+$env:FORGE_UPDATE_OPENAPI = "1"; dotnet test --project control-plane/tests/Forge.Api.Tests; Remove-Item Env:FORGE_UPDATE_OPENAPI
+```
 
 ## Règles d'évolution
 

@@ -24,7 +24,7 @@ public abstract class JobTestBase
     }
 
     protected Job NewJob(int maxAttempts = 3) =>
-        Job.Submit(CsvTransform, Json("""{ "input": "artifact://in" }"""), maxAttempts, ClientId, idempotencyKey: null, Now);
+        Job.Submit(CsvTransform, Json("""{ "input": "artifact://in" }"""), maxAttempts, timeout: null, labels: null, ClientId, idempotencyKey: null, Now);
 
     /// <summary>Leases a queued job to <see cref="WorkerId"/> and returns the new lease id.</summary>
     protected LeaseId Lease(Job job, string workerId = WorkerId)

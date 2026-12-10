@@ -33,20 +33,43 @@ public sealed class JobSubmitAndLeaseTests : JobTestBase
     {
         var payload = Json("{}");
 
-        Assert.Throws<ArgumentOutOfRangeException>(() => Job.Submit(CsvTransform, payload, 0, ClientId, null, Now));
-        Assert.Throws<ArgumentException>(() => Job.Submit(CsvTransform, Json("[1, 2]"), 3, ClientId, null, Now));
-        Assert.Throws<ArgumentException>(() => Job.Submit(CsvTransform, payload, 3, ClientId, null, Now.ToOffset(TimeSpan.FromHours(1))));
-        Assert.Throws<ArgumentException>(() => Job.Submit(CsvTransform, payload, 3, " ", null, Now));
-        Assert.Throws<ArgumentException>(() => Job.Submit(CsvTransform, payload, 3, ClientId, "", Now));
+        Assert.Throws<ArgumentOutOfRangeException>(() => Job.Submit(CsvTransform, payload, 0, null, null, ClientId, null, Now));
+        Assert.Throws<ArgumentOutOfRangeException>(() => Job.Submit(CsvTransform, payload, 3, TimeSpan.Zero, null, ClientId, null, Now));
+        Assert.Throws<ArgumentException>(() => Job.Submit(CsvTransform, payload, 3, null, new Dictionary<string, string> { [" "] = "x" }, ClientId, null, Now));
+        Assert.Throws<ArgumentException>(() => Job.Submit(CsvTransform, Json("[1, 2]"), 3, null, null, ClientId, null, Now));
+        Assert.Throws<ArgumentException>(() => Job.Submit(CsvTransform, payload, 3, null, null, ClientId, null, Now.ToOffset(TimeSpan.FromHours(1))));
+        Assert.Throws<ArgumentException>(() => Job.Submit(CsvTransform, payload, 3, null, null, " ", null, Now));
+        Assert.Throws<ArgumentException>(() => Job.Submit(CsvTransform, payload, 3, null, null, ClientId, "", Now));
     }
 
     [Fact]
     public void Submit_keeps_the_idempotency_key_of_the_client()
     {
-        var job = Job.Submit(CsvTransform, Json("{}"), 3, ClientId, "order-42", Now);
+        var job = Job.Submit(CsvTransform, Json("{}"), 3, null, null, ClientId, "order-42", Now);
 
         Assert.Equal(ClientId, job.ClientId);
         Assert.Equal("order-42", job.IdempotencyKey);
+    }
+
+    [Fact]
+    public void Submit_keeps_the_timeout_and_a_copy_of_the_labels()
+    {
+        var labels = new Dictionary<string, string> { ["tenant"] = "billing" };
+
+        var job = Job.Submit(CsvTransform, Json("{}"), 3, TimeSpan.FromMinutes(10), labels, ClientId, null, Now);
+        labels["tenant"] = "changed";
+
+        Assert.Equal(TimeSpan.FromMinutes(10), job.Timeout);
+        Assert.Equal(new Dictionary<string, string> { ["tenant"] = "billing" }, job.Labels);
+    }
+
+    [Fact]
+    public void Submit_without_timeout_nor_labels_leaves_them_unset()
+    {
+        var job = Job.Submit(CsvTransform, Json("{}"), 3, null, new Dictionary<string, string>(), ClientId, null, Now);
+
+        Assert.Null(job.Timeout);
+        Assert.Null(job.Labels);
     }
 
     [Fact]

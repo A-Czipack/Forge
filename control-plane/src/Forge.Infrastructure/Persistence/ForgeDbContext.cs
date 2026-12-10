@@ -3,6 +3,7 @@ using Forge.Domain.Jobs;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
+using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 
 namespace Forge.Infrastructure.Persistence;
 
@@ -15,6 +16,12 @@ public sealed class ForgeDbContext(DbContextOptions<ForgeDbContext> options) : D
 {
     /// <summary>Shadow optimistic concurrency token of <c>jobs</c>: 1 on insert, incremented by every update.</summary>
     internal const string RowVersion = "RowVersion";
+
+    /// <summary>
+    /// PostgreSQL notification channel of the job queue: every inserted job emits a notification on it,
+    /// whose payload is its job type, to wake up the lease requests waiting for that type (F010).
+    /// </summary>
+    public const string JobsChannel = "forge_jobs";
 
     /// <summary>Shared-type entity of the <c>workers</c> table, without class until worker registration (F009).</summary>
     internal const string Workers = "workers";
@@ -35,16 +42,80 @@ public sealed class ForgeDbContext(DbContextOptions<ForgeDbContext> options) : D
             .UseSnakeCaseNamingConvention();
     }
 
+    /// <summary>
+    /// Saves the changes; when new jobs are inserted, also emits <c>NOTIFY forge_jobs, '&lt;job_type&gt;'</c>
+    /// in the same transaction, so that PostgreSQL delivers it only once the jobs are committed.
+    /// </summary>
     public override int SaveChanges(bool acceptAllChangesOnSuccess)
     {
         UpdateRowVersions();
-        return base.SaveChanges(acceptAllChangesOnSuccess);
+        var queuedTypes = AddedJobTypes();
+        if (queuedTypes.Count == 0)
+        {
+            return base.SaveChanges(acceptAllChangesOnSuccess);
+        }
+
+        var transaction = Database.CurrentTransaction is null ? Database.BeginTransaction() : null;
+        try
+        {
+            var count = base.SaveChanges(acceptAllChangesOnSuccess: false);
+            foreach (var jobType in queuedTypes)
+            {
+                Database.ExecuteSql($"SELECT pg_notify({JobsChannel}, {jobType})");
+            }
+
+            transaction?.Commit();
+            if (acceptAllChangesOnSuccess)
+            {
+                ChangeTracker.AcceptAllChanges();
+            }
+
+            return count;
+        }
+        finally
+        {
+            transaction?.Dispose();
+        }
     }
 
-    public override Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
+    /// <inheritdoc cref="SaveChanges(bool)"/>
+    public override async Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
     {
         UpdateRowVersions();
-        return base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+        var queuedTypes = AddedJobTypes();
+        if (queuedTypes.Count == 0)
+        {
+            return await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+        }
+
+        var transaction = Database.CurrentTransaction is null ? await Database.BeginTransactionAsync(cancellationToken) : null;
+        try
+        {
+            var count = await base.SaveChangesAsync(acceptAllChangesOnSuccess: false, cancellationToken);
+            foreach (var jobType in queuedTypes)
+            {
+                await Database.ExecuteSqlAsync($"SELECT pg_notify({JobsChannel}, {jobType})", cancellationToken);
+            }
+
+            if (transaction is not null)
+            {
+                await transaction.CommitAsync(cancellationToken);
+            }
+
+            if (acceptAllChangesOnSuccess)
+            {
+                ChangeTracker.AcceptAllChanges();
+            }
+
+            return count;
+        }
+        finally
+        {
+            if (transaction is not null)
+            {
+                await transaction.DisposeAsync();
+            }
+        }
     }
 
     protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
@@ -85,6 +156,10 @@ public sealed class ForgeDbContext(DbContextOptions<ForgeDbContext> options) : D
         job.Property(j => j.Result).HasColumnType("jsonb");
         job.Property(j => j.AttemptCount);
         job.Property(j => j.MaxAttempts);
+        job.Property(j => j.Timeout);
+        job.Property(j => j.Labels)
+            .HasColumnType("jsonb")
+            .HasConversion((ValueConverter)new LabelsConverter(), new LabelsComparer());
         job.Property(j => j.AvailableAt);
         job.Property<LeaseId?>("_currentLeaseId").HasColumnName("current_lease_id");
         job.Property<DateTimeOffset?>("_leaseExpiresAt").HasColumnName("lease_expires_at");
@@ -102,11 +177,9 @@ public sealed class ForgeDbContext(DbContextOptions<ForgeDbContext> options) : D
         job.Property<long>(RowVersion).IsConcurrencyToken();
         job.Ignore(j => j.CurrentLease);
 
-        // Columns of the data model not carried by the domain yet: priority (F028), timeout and
-        // labels (F006, F020), trace_context (F024). Left to their default (0 / null) until then.
+        // Columns of the data model not carried by the domain yet: priority (F028) and
+        // trace_context (F024). Left to their default (0 / null) until then.
         job.Property<int>("Priority");
-        job.Property<TimeSpan?>("Timeout");
-        job.Property<string?>("Labels").HasColumnType("jsonb");
         job.Property<string?>("TraceContext").HasColumnType("jsonb");
 
         // The aggregate is always loaded whole.
@@ -196,6 +269,14 @@ public sealed class ForgeDbContext(DbContextOptions<ForgeDbContext> options) : D
 
     private static string InList(string column, IEnumerable<string> values) =>
         $"{column} IN ({string.Join(", ", values.Select(value => $"'{value}'"))})";
+
+    /// <summary>Distinct job types of the jobs about to be inserted, in a stable order.</summary>
+    private List<string> AddedJobTypes() =>
+        [.. ChangeTracker.Entries<Job>()
+            .Where(entry => entry.State == EntityState.Added)
+            .Select(entry => entry.Entity.Type.Value)
+            .Distinct(StringComparer.Ordinal)
+            .Order(StringComparer.Ordinal)];
 
     /// <summary>Sets the row version of new jobs, and increments it for every job whose row or attempts changed.</summary>
     private void UpdateRowVersions()

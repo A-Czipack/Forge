@@ -1,0 +1,265 @@
+{
+  "openapi": "3.1.1",
+  "info": {
+    "title": "Forge API",
+    "description": "Public API of Forge, the distributed job execution engine: submit jobs and follow them.",
+    "version": "v1"
+  },
+  "paths": {
+    "/api/v1/jobs": {
+      "post": {
+        "tags": [
+          "Jobs"
+        ],
+        "summary": "Submit a job.",
+        "description": "Persists the job, queued, before answering 202 with its Location. With an Idempotency-Key already used by the client: 200 and the existing job when the submission is the same (same type, payload as JSON, maxAttempts, timeoutSeconds and labels, defaults applied), 409 otherwise.",
+        "operationId": "SubmitJob",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Makes the submission idempotent for the client: 1 to 255 printable ASCII characters. An empty value counts as absent.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SubmitJobRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubmitJobResponse"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubmitJobResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HttpValidationProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Unsupported Media Type",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "HttpValidationProblemDetails": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "title": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "status": {
+            "type": [
+              "null",
+              "integer"
+            ],
+            "format": "int32"
+          },
+          "detail": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "instance": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "errors": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "JobStatus": {
+        "enum": [
+          "Queued",
+          "Running",
+          "Succeeded",
+          "Failed",
+          "Cancelled"
+        ],
+        "description": "Status of a job; see docs/architecture/job-lifecycle.md."
+      },
+      "JsonObject": {
+        "type": "object",
+        "description": "A JSON object."
+      },
+      "ProblemDetails": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "title": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "status": {
+            "type": [
+              "null",
+              "integer"
+            ],
+            "format": "int32"
+          },
+          "detail": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "instance": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
+      "SubmitJobRequest": {
+        "required": [
+          "type",
+          "payload"
+        ],
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Job type, formatted 'domain.action[.vN]' in lower case (at most 64 characters), e.g. 'csv.transform'."
+          },
+          "payload": {
+            "description": "Input parameters of the job: a JSON object of at most 1 MiB. Larger data goes through an artifact.",
+            "$ref": "#/components/schemas/JsonObject"
+          },
+          "maxAttempts": {
+            "type": [
+              "null",
+              "integer"
+            ],
+            "description": "Maximum number of attempts, from 1 to 10. Default: 3.",
+            "format": "int32"
+          },
+          "timeoutSeconds": {
+            "type": [
+              "null",
+              "integer"
+            ],
+            "description": "Maximum duration of an attempt, in seconds, from 1 to 86400. Default: none.",
+            "format": "int32"
+          },
+          "labels": {
+            "type": [
+              "null",
+              "object"
+            ],
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Free key/value pairs classifying the job: at most 20, keys of 1 to 63 characters, values of at most 256 characters."
+          }
+        },
+        "description": "Body of `POST /api/v1/jobs`."
+      },
+      "SubmitJobResponse": {
+        "required": [
+          "id",
+          "status",
+          "createdAt"
+        ],
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Job id (UUIDv7).",
+            "format": "uuid"
+          },
+          "status": {
+            "description": "Current status of the job: Queued for a new job.",
+            "$ref": "#/components/schemas/JobStatus"
+          },
+          "createdAt": {
+            "type": "string",
+            "description": "Submission time, UTC.",
+            "format": "date-time"
+          }
+        },
+        "description": "Job accepted by `POST /api/v1/jobs`, new or found by its idempotency key."
+      }
+    }
+  },
+  "tags": [
+    {
+      "name": "Jobs"
+    }
+  ]
+}
