@@ -40,6 +40,22 @@ jobs:
   interop:
     name: Rust client ↔ Forge.Api
     runs-on: ubuntu-latest
+    # Forge.Api runs in Development and applies its migrations at startup (F005): it needs
+    # the database of appsettings.Development.json (local docker-compose values).
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: forge
+          POSTGRES_USER: forge
+          POSTGRES_PASSWORD: forge-local-only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U forge -d forge"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 15
     steps:
       - uses: actions/checkout@v5
 

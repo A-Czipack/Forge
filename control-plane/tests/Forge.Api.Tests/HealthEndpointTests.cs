@@ -1,10 +1,9 @@
 using System.Net;
-using Microsoft.AspNetCore.Mvc.Testing;
 
 namespace Forge.Api.Tests;
 
-public sealed class HealthEndpointTests(WebApplicationFactory<Program> factory)
-    : IClassFixture<WebApplicationFactory<Program>>
+public sealed class HealthEndpointTests(ForgeApiFactory factory)
+    : IClassFixture<ForgeApiFactory>
 {
     [Fact]
     public async Task Get_health_returns_200_healthy()

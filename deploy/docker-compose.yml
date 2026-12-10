@@ -6,6 +6,9 @@
 # Defaults are local development values: override them in deploy/.env (see .env.example).
 name: forge
 
+x-forge-database: &forge-database
+  ConnectionStrings__Forge: Host=postgres;Port=5432;Database=${POSTGRES_DB:-forge};Username=${POSTGRES_USER:-forge};Password=${POSTGRES_PASSWORD:-forge-local-only}
+
 services:
   postgres:
     image: postgres:17
@@ -32,6 +35,19 @@ services:
     volumes:
       - forge-certs:/certs
 
+  # One-shot: applies the database migrations ("Forge.Api migrate", F005), then exits.
+  forge-migrate:
+    profiles: [apps]
+    build:
+      context: ..
+      dockerfile: deploy/docker/forge-api.Dockerfile
+    command: ["migrate"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      <<: *forge-database
+
   forge-api:
     profiles: [apps]
     build:
@@ -40,9 +56,10 @@ services:
     depends_on:
       certs:
         condition: service_completed_successfully
-      postgres:
-        condition: service_healthy
+      forge-migrate:
+        condition: service_completed_successfully
     environment:
+      <<: *forge-database
       Kestrel__Endpoints__Https__Url: https://+:7080
       Kestrel__Certificates__Default__Path: /certs/forge-api.crt
       Kestrel__Certificates__Default__KeyPath: /certs/forge-api.key

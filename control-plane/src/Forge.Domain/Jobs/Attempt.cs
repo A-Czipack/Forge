@@ -1,7 +1,10 @@
 namespace Forge.Domain.Jobs;
 
-/// <summary>One execution of a job by a worker, under its own lease.</summary>
-public sealed record Attempt
+/// <summary>
+/// One execution of a job by a worker, under its own lease. Entity of the <see cref="Job"/>
+/// aggregate, identified by its <see cref="LeaseId"/>; only the job changes it.
+/// </summary>
+public sealed class Attempt
 {
     internal Attempt(int number, LeaseId leaseId, string workerId, DateTimeOffset startedAt)
     {
@@ -21,12 +24,19 @@ public sealed record Attempt
 
     public DateTimeOffset StartedAt { get; }
 
-    public AttemptOutcome Outcome { get; private init; }
+    public AttemptOutcome Outcome { get; private set; }
 
-    public ExecutionError? Error { get; private init; }
+    public ExecutionError? Error { get; private set; }
 
-    public DateTimeOffset? FinishedAt { get; private init; }
+    public DateTimeOffset? FinishedAt { get; private set; }
 
-    internal Attempt Finish(AttemptOutcome outcome, ExecutionError? error, DateTimeOffset now) =>
-        this with { Outcome = outcome, Error = error, FinishedAt = now };
+    internal void Finish(AttemptOutcome outcome, ExecutionError? error, DateTimeOffset now)
+    {
+        Outcome = outcome;
+        Error = error;
+        FinishedAt = now;
+    }
+
+    public override string ToString() =>
+        $"Attempt {{ Number = {Number}, LeaseId = {LeaseId}, WorkerId = {WorkerId}, StartedAt = {StartedAt:O}, Outcome = {Outcome}, Error = {Error}, FinishedAt = {FinishedAt:O} }}";
 }

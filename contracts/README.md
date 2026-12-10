@@ -41,7 +41,7 @@ Le test `execution-plane/crates/forge-proto/tests/interop.rs` appelle `RegisterW
    dotnet dev-certs https --export-path "$env:TEMP\forge-dev.pem" --format Pem
    ```
 
-2. Démarrer le Control Plane dans un terminal séparé (il écoute sur `https://localhost:7080`) :
+2. Démarrer PostgreSQL (`docker compose -f deploy/docker-compose.yml up -d`), puis le Control Plane dans un terminal séparé (il écoute sur `https://localhost:7080` et applique les migrations au démarrage) :
 
    ```powershell
    dotnet run --project control-plane/src/Forge.Api --launch-profile https

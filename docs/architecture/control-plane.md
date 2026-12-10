@@ -17,7 +17,7 @@ flowchart TB
 | Projet | Contenu | Dépend de |
 |---|---|---|
 | `Forge.Domain` | Agrégat `Job` (machine à états, tentatives, bail), `JobType`, erreurs métier, politique de retry. Aucune dépendance technique. | — |
-| `Forge.Application` | Cas d'usage : `SubmitJob`, `GetJob`, `ListJobs`, `CancelJob`, `RegisterWorker`, `LeaseJobs`, `Heartbeat`, `CompleteJob`, `FailJob`, `ReapExpiredLeases`. Interfaces des ports (`IJobRepository`, `IJobQueue`, `IArtifactStore`, `IClock`). | Domain |
+| `Forge.Application` | Cas d'usage : `SubmitJob`, `GetJob`, `ListJobs`, `CancelJob`, `RegisterWorker`, `LeaseJobs`, `Heartbeat`, `CompleteJob`, `FailJob`, `ReapExpiredLeases`. Interfaces des ports (`IForgeDbContext`, `IJobQueue`, `IArtifactStore`, `IClock`). | Domain, `Microsoft.EntityFrameworkCore` |
 | `Forge.Infrastructure` | Implémentations PostgreSQL (EF Core + SQL explicite pour la prise de bail), `LISTEN/NOTIFY`, stockage d'artefacts (fichiers puis S3), migrations. | Application, Domain |
 | `Forge.Api` | Endpoints REST (Minimal APIs), service gRPC `WorkerService`, `BackgroundService` (reaper, timeouts), configuration, OpenTelemetry, health checks. | tous |
 
@@ -64,13 +64,20 @@ Content-Type: application/json
 
 Défini dans `contracts/proto/forge/v1/worker.proto` ; voir [worker-protocol.md](worker-protocol.md).
 
-## 4. Attribution des jobs
+## 4. Persistance
+
+- `ForgeDbContext` (EF Core + Npgsql, noms en snake_case) et ses migrations vivent dans `Forge.Infrastructure/Persistence`. Il mappe directement l'agrégat `Job` et ses `Attempt` en fluent API ; il n'y a ni classes de persistance ni repository ([ADR-0014](../adr/0014-ef-core-mappe-le-domaine-sans-repository.md)).
+- Les cas d'usage passent par `IForgeDbContext` (déclaré dans `Forge.Application`, une instance par portée) : `Jobs` pour lire et ajouter (LINQ), `SaveChangesAsync` pour valider en une transaction. Un job est toujours chargé avec ses tentatives. Concurrence optimiste sur `row_version` : un job modifié en base depuis sa lecture fait échouer la sauvegarde (`DbUpdateConcurrencyException`), et l'opération est à reprendre depuis une nouvelle lecture.
+- Chaîne de connexion : `ConnectionStrings__Forge` (obligatoire au démarrage).
+- Migrations : appliquées au démarrage en `Development` ; ailleurs, `Forge.Api migrate` les applique puis s'arrête. Détails du schéma : [data-model.md](data-model.md).
+
+## 5. Attribution des jobs
 
 - Les workers appellent `LeaseJobs` en **long polling** (attente max 20 s).
 - La requête de prise de bail sélectionne les jobs `Queued`, `available_at <= now()`, d'un type déclaré par le worker, triés par `priority DESC, available_at ASC`, avec `FOR UPDATE SKIP LOCKED` puis les passe en `Running` dans la même transaction.
 - Pour éviter le polling de la base, chaque insertion émet `NOTIFY forge_jobs, '<job_type>'` ; les requêtes `LeaseJobs` en attente sur cette instance sont réveillées. Un re-scan périodique (1 s) couvre les notifications perdues et les jobs différés.
 
-## 5. Tâches de fond
+## 6. Tâches de fond
 
 | Tâche | Fréquence | Rôle |
 |---|---|---|
@@ -80,6 +87,6 @@ Défini dans `contracts/proto/forge/v1/worker.proto` ; voir [worker-protocol.md]
 
 Exécutables sur plusieurs instances simultanément : les mises à jour sont conditionnelles (`WHERE status = 'Running' AND lease_expires_at < now()`) et donc sûres en concurrence.
 
-## 6. Configuration des types de job
+## 7. Configuration des types de job
 
 Un catalogue (fichier de configuration au MVP) définit par `JobType` : `maxAttempts` par défaut et maximal, `timeout` par défaut, taille maximale de payload. Un job dont le type est inconnu du catalogue est **refusé** à la soumission (`400`), ce qui évite les jobs orphelins sans worker.
