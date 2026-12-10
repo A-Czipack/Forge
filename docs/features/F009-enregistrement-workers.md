@@ -33,6 +33,7 @@ Connaître les workers présents et leurs capacités.
 - Configuration : `Workers:LeaseDuration` (30 s) et `Workers:HeartbeatInterval` (10 s), vérifiées au démarrage (positives, heartbeat plus court que le bail).
 - Erreurs `INVALID_ARGUMENT` : une seule `RpcException` dont le détail liste `champ: message` pour chaque règle violée (noms des champs du `.proto`).
 - `GET /api/v1/workers` trie en mémoire par ordre ordinal, indépendamment de la collation de PostgreSQL (peu de workers, pas de pagination).
+- Le test d'interopérabilité Rust de F002 (`forge-proto/tests/interop.rs`, workflow `interop`) attendait `UNIMPLEMENTED` sur `RegisterWorker` : il enregistre puis désenregistre désormais un worker (durées de bail et de heartbeat reçues) et vérifie qu'un enregistrement sans type de job revient en `INVALID_ARGUMENT`. Vérifié en local contre `Forge.Api` en HTTPS.
 
 ## Questions / décisions
 
