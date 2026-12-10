@@ -41,6 +41,20 @@ public sealed class IdentifierTests
         Assert.Equal(new LeaseId(value), new LeaseId(value));
     }
 
+    [Fact]
+    public void Job_ids_are_ordered_as_their_uuid_text()
+    {
+        var earlier = new JobId(Guid.Parse("0193a1b2-0000-7000-8000-000000000001"));
+        var later = new JobId(Guid.Parse("f193a1b2-0000-7000-8000-000000000000"));
+
+        Assert.True(earlier < later);
+        Assert.True(later > earlier);
+        var same = new JobId(earlier.Value);
+        Assert.True(earlier <= same && earlier >= same && earlier <= later && later >= earlier);
+        Assert.True(earlier.CompareTo(later) < 0);
+        Assert.True(JobId.New(_now) < JobId.New(_now.AddMilliseconds(1)));
+    }
+
     private static long UnixMillisecondsOf(Guid uuidV7)
     {
         // The first 48 bits of a UUIDv7 (big-endian) are the Unix timestamp in milliseconds.

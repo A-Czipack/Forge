@@ -12,12 +12,12 @@ public static class OpenApiExtensions
     public static IServiceCollection AddForgeOpenApi(this IServiceCollection services) =>
         services.AddOpenApi(DocumentName, options =>
         {
-            // Free JSON values of the API (payload, later result) are JSON objects.
+            // Free JSON values of the API (payload, result) are JSON objects.
             options.CreateSchemaReferenceId = type =>
-                type.Type == typeof(JsonElement) ? "JsonObject" : OpenApiOptions.CreateDefaultSchemaReferenceId(type);
+                IsJsonValue(type.Type) ? "JsonObject" : OpenApiOptions.CreateDefaultSchemaReferenceId(type);
             options.AddSchemaTransformer((schema, context, _) =>
             {
-                if (context.JsonTypeInfo.Type == typeof(JsonElement))
+                if (IsJsonValue(context.JsonTypeInfo.Type))
                 {
                     schema.Type = JsonSchemaType.Object;
                     schema.Description ??= "A JSON object.";
@@ -37,4 +37,6 @@ public static class OpenApiExtensions
                 return Task.CompletedTask;
             });
         });
+
+    private static bool IsJsonValue(Type type) => type == typeof(JsonElement) || type == typeof(JsonElement?);
 }

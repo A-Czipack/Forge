@@ -86,11 +86,142 @@
             }
           }
         }
+      },
+      "get": {
+        "tags": [
+          "Jobs"
+        ],
+        "summary": "List jobs.",
+        "description": "Jobs by submission time, most recent first, without their payload, one page at a time: pass the nextCursor of a page as 'cursor', with the same filters, to get the next one. A job is listed once whatever is submitted meanwhile; jobs submitted after the first page do not show up in the next ones.",
+        "operationId": "ListJobs",
+        "parameters": [
+          {
+            "name": "type",
+            "in": "query",
+            "description": "Only the jobs of this job type, e.g. 'csv.transform'.",
+            "schema": {
+              "maxLength": 64,
+              "type": "string"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "description": "Only the jobs in this status.",
+            "schema": {
+              "enum": [
+                "Queued",
+                "Running",
+                "Succeeded",
+                "Failed",
+                "Cancelled"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Maximum number of jobs of the page, from 1 to 100. Default: 20.",
+            "schema": {
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer",
+              "format": "int32",
+              "default": 20
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "The nextCursor of the previous page, as is; none for the first page.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobListResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HttpValidationProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/jobs/{id}": {
+      "get": {
+        "tags": [
+          "Jobs"
+        ],
+        "summary": "Get a job.",
+        "description": "State of the job: its submission, its attempts, its result once Succeeded or its error once Failed. Fields without a value are null.",
+        "operationId": "GetJob",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Job id, as returned by the submission.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
       }
     }
   },
   "components": {
     "schemas": {
+      "AttemptOutcome": {
+        "enum": [
+          "Running",
+          "Succeeded",
+          "Retryable",
+          "Fatal",
+          "Cancelled",
+          "LeaseExpired"
+        ],
+        "description": "Outcome of an Attempt."
+      },
       "HttpValidationProblemDetails": {
         "type": "object",
         "properties": {
@@ -136,6 +267,221 @@
           }
         }
       },
+      "JobAttemptResponse": {
+        "required": [
+          "number",
+          "workerId",
+          "outcome",
+          "startedAt",
+          "finishedAt",
+          "error"
+        ],
+        "type": "object",
+        "properties": {
+          "number": {
+            "type": "integer",
+            "description": "Rank of the attempt, starting at 1.",
+            "format": "int32"
+          },
+          "workerId": {
+            "type": "string",
+            "description": "Worker that ran the attempt."
+          },
+          "outcome": {
+            "description": "Outcome of the attempt; Running while it is in progress.",
+            "$ref": "#/components/schemas/AttemptOutcome"
+          },
+          "startedAt": {
+            "type": "string",
+            "description": "Start of the attempt, UTC.",
+            "format": "date-time"
+          },
+          "finishedAt": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "description": "End of the attempt, UTC; null while it is running.",
+            "format": "date-time"
+          },
+          "error": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "description": "Error of the attempt, when it failed.",
+                "$ref": "#/components/schemas/JobErrorResponse"
+              }
+            ]
+          }
+        },
+        "description": "One execution of a job by a worker."
+      },
+      "JobErrorResponse": {
+        "required": [
+          "code",
+          "message"
+        ],
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "Stable machine-readable code, e.g. 'LeaseExpired'."
+          },
+          "message": {
+            "type": "string",
+            "description": "Human-readable message."
+          }
+        },
+        "description": "Error of a job or of an attempt."
+      },
+      "JobListResponse": {
+        "required": [
+          "items",
+          "nextCursor"
+        ],
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/JobSummaryResponse"
+            },
+            "description": "Jobs of the page, most recent first."
+          },
+          "nextCursor": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "description": "Opaque cursor of the next page, to pass as is in 'cursor' with the same filters; null on the last page."
+          }
+        },
+        "description": "A page of jobs returned by `GET /api/v1/jobs`."
+      },
+      "JobResponse": {
+        "required": [
+          "id",
+          "type",
+          "status",
+          "payload",
+          "labels",
+          "maxAttempts",
+          "timeoutSeconds",
+          "attemptCount",
+          "cancelRequested",
+          "createdAt",
+          "startedAt",
+          "finishedAt",
+          "result",
+          "error",
+          "attempts"
+        ],
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Job id (UUIDv7).",
+            "format": "uuid"
+          },
+          "type": {
+            "type": "string",
+            "description": "Job type, e.g. 'csv.transform'."
+          },
+          "status": {
+            "description": "Current status of the job.",
+            "$ref": "#/components/schemas/JobStatus"
+          },
+          "payload": {
+            "description": "Input parameters of the job, as submitted.",
+            "$ref": "#/components/schemas/JsonObject"
+          },
+          "labels": {
+            "type": [
+              "null",
+              "object"
+            ],
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Key/value pairs classifying the job, as submitted; null when it has none."
+          },
+          "maxAttempts": {
+            "type": "integer",
+            "description": "Maximum number of attempts.",
+            "format": "int32"
+          },
+          "timeoutSeconds": {
+            "type": [
+              "null",
+              "integer"
+            ],
+            "description": "Maximum duration of an attempt, in seconds; null when none was given.",
+            "format": "int32"
+          },
+          "attemptCount": {
+            "type": "integer",
+            "description": "Number of attempts started so far.",
+            "format": "int32"
+          },
+          "cancelRequested": {
+            "type": "boolean",
+            "description": "True when a cancellation was requested while the job was running."
+          },
+          "createdAt": {
+            "type": "string",
+            "description": "Submission time, UTC.",
+            "format": "date-time"
+          },
+          "startedAt": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "description": "Start of the first attempt, UTC; null until then.",
+            "format": "date-time"
+          },
+          "finishedAt": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "description": "Time the job reached a terminal status (Succeeded, Failed, Cancelled), UTC; null until then.",
+            "format": "date-time"
+          },
+          "result": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "description": "Output of the job; set only when it has Succeeded.",
+                "$ref": "#/components/schemas/JsonObject"
+              }
+            ]
+          },
+          "error": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "description": "Error that made the job fail; set only when it has Failed.",
+                "$ref": "#/components/schemas/JobErrorResponse"
+              }
+            ]
+          },
+          "attempts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/JobAttemptResponse"
+            },
+            "description": "Attempts of the job, in order."
+          }
+        },
+        "description": "A job as returned by `GET /api/v1/jobs/{id}`. Fields without a value are null."
+      },
       "JobStatus": {
         "enum": [
           "Queued",
@@ -145,6 +491,77 @@
           "Cancelled"
         ],
         "description": "Status of a job; see docs/architecture/job-lifecycle.md."
+      },
+      "JobSummaryResponse": {
+        "required": [
+          "id",
+          "type",
+          "status",
+          "attemptCount",
+          "maxAttempts",
+          "labels",
+          "createdAt",
+          "startedAt",
+          "finishedAt"
+        ],
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Job id (UUIDv7).",
+            "format": "uuid"
+          },
+          "type": {
+            "type": "string",
+            "description": "Job type, e.g. 'csv.transform'."
+          },
+          "status": {
+            "description": "Current status of the job.",
+            "$ref": "#/components/schemas/JobStatus"
+          },
+          "attemptCount": {
+            "type": "integer",
+            "description": "Number of attempts started so far.",
+            "format": "int32"
+          },
+          "maxAttempts": {
+            "type": "integer",
+            "description": "Maximum number of attempts.",
+            "format": "int32"
+          },
+          "labels": {
+            "type": [
+              "null",
+              "object"
+            ],
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Key/value pairs classifying the job, as submitted; null when it has none."
+          },
+          "createdAt": {
+            "type": "string",
+            "description": "Submission time, UTC.",
+            "format": "date-time"
+          },
+          "startedAt": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "description": "Start of the first attempt, UTC; null until then.",
+            "format": "date-time"
+          },
+          "finishedAt": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "description": "Time the job reached a terminal status, UTC; null until then.",
+            "format": "date-time"
+          }
+        },
+        "description": "A job in a list: its state, without payload, result, error or attempts (see `GET /api/v1/jobs/{id}`)."
       },
       "JsonObject": {
         "type": "object",

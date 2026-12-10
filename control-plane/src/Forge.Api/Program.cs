@@ -18,6 +18,8 @@ if (string.IsNullOrWhiteSpace(connectionString))
 builder.Services.AddForgePersistence(connectionString);
 builder.Services.AddSingleton<IClock, SystemClock>();
 builder.Services.AddScoped<SubmitJob>();
+builder.Services.AddScoped<GetJob>();
+builder.Services.AddScoped<ListJobs>();
 
 builder.Services.AddProblemDetails();
 builder.Services.ConfigureHttpJsonOptions(options =>

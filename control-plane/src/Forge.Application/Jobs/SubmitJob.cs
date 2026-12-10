@@ -54,7 +54,7 @@ public sealed class SubmitJob(IForgeDbContext db, IClock clock)
     {
         ArgumentNullException.ThrowIfNull(command);
 
-        var errors = new Errors();
+        var errors = new ValidationErrors();
         var submission = Validate(command, errors);
         if (submission is null)
         {
@@ -96,7 +96,7 @@ public sealed class SubmitJob(IForgeDbContext db, IClock clock)
         }
     }
 
-    private static Submission? Validate(SubmitJobCommand command, Errors errors)
+    private static Submission? Validate(SubmitJobCommand command, ValidationErrors errors)
     {
         JobType? type = null;
         if (command.Type is null)
@@ -146,7 +146,7 @@ public sealed class SubmitJob(IForgeDbContext db, IClock clock)
             : null;
     }
 
-    private static Dictionary<string, string>? ValidateLabels(IReadOnlyDictionary<string, string?>? labels, Errors errors)
+    private static Dictionary<string, string>? ValidateLabels(IReadOnlyDictionary<string, string?>? labels, ValidationErrors errors)
     {
         if (labels is null || labels.Count == 0)
         {
@@ -178,7 +178,7 @@ public sealed class SubmitJob(IForgeDbContext db, IClock clock)
         return valid;
     }
 
-    private static void ValidateIdempotencyKey(string? key, Errors errors)
+    private static void ValidateIdempotencyKey(string? key, ValidationErrors errors)
     {
         if (key is not null
             && (key.Length is 0 or > MaxIdempotencyKeyLength
@@ -214,25 +214,5 @@ public sealed class SubmitJob(IForgeDbContext db, IClock clock)
         private static bool SameLabels(IReadOnlyDictionary<string, string>? stored, IReadOnlyDictionary<string, string>? submitted) =>
             (stored?.Count ?? 0) == (submitted?.Count ?? 0)
             && (stored is null || stored.All(label => submitted!.TryGetValue(label.Key, out var value) && value == label.Value));
-    }
-
-    private sealed class Errors
-    {
-        private readonly Dictionary<string, List<string>> _messages = new(StringComparer.Ordinal);
-
-        public int Count => _messages.Count;
-
-        public void Add(string field, string message)
-        {
-            if (!_messages.TryGetValue(field, out var messages))
-            {
-                _messages[field] = messages = [];
-            }
-
-            messages.Add(message);
-        }
-
-        public Dictionary<string, string[]> ToDictionary() =>
-            _messages.ToDictionary(pair => pair.Key, pair => pair.Value.ToArray(), StringComparer.Ordinal);
     }
 }
