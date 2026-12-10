@@ -91,7 +91,7 @@ services:
       RUST_LOG: ${RUST_LOG:-info}
     volumes:
       - forge-certs:/certs:ro
-    # The worker stops cleanly on Ctrl+C (SIGINT); SIGTERM handling comes with F022.
+    # The worker stops on SIGINT or SIGTERM, dropping its jobs in progress; their drain comes with F022.
     stop_signal: SIGINT
 
 volumes:

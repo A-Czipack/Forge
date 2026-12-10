@@ -32,6 +32,7 @@ async fn writes_then_reads_an_artifact_as_a_stream() {
         let state = fake.state();
         let stored = &state.artifacts[&artifact.id];
         assert_eq!(stored.file_name.as_deref(), Some("out.csv"));
+        assert_eq!(stored.job_id, None);
         assert_eq!(stored.content, content);
     }
 

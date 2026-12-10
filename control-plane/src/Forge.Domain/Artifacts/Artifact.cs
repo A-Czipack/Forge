@@ -1,3 +1,5 @@
+using Forge.Domain.Jobs;
+
 namespace Forge.Domain.Artifacts;
 
 /// <summary>
@@ -19,6 +21,7 @@ public sealed class Artifact
         string sha256,
         string contentType,
         string? fileName,
+        JobId? producedByJobId,
         DateTimeOffset createdAt)
     {
         Id = id;
@@ -27,6 +30,7 @@ public sealed class Artifact
         Sha256 = sha256;
         ContentType = contentType;
         FileName = fileName;
+        ProducedByJobId = producedByJobId;
         CreatedAt = createdAt;
     }
 
@@ -49,6 +53,9 @@ public sealed class Artifact
     /// <summary>File name given when the artifact was uploaded, if any.</summary>
     public string? FileName { get; }
 
+    /// <summary>Job whose attempt uploaded the artifact (<c>X-Forge-Job-Id</c>), if any; null once that job is purged.</summary>
+    public JobId? ProducedByJobId { get; }
+
     public DateTimeOffset CreatedAt { get; }
 
     /// <summary>Records an artifact whose content was just written to the artifact store.</summary>
@@ -59,6 +66,7 @@ public sealed class Artifact
         string sha256,
         string contentType,
         string? fileName,
+        JobId? producedByJobId,
         DateTimeOffset now)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(storageKey);
@@ -75,6 +83,6 @@ public sealed class Artifact
         }
 
         Time.EnsureUtc(now, nameof(now));
-        return new Artifact(id, storageKey, sizeBytes, sha256, contentType, fileName, now);
+        return new Artifact(id, storageKey, sizeBytes, sha256, contentType, fileName, producedByJobId, now);
     }
 }

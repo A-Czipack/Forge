@@ -1,5 +1,7 @@
 using System.Net.Http.Headers;
 using Forge.Domain.Artifacts;
+using Forge.Domain.Jobs;
+using Microsoft.EntityFrameworkCore;
 
 namespace Forge.Application.Artifacts;
 
@@ -21,6 +23,7 @@ public sealed class UploadArtifact(IForgeDbContext db, IArtifactStore store, Art
     {
         public const string ContentType = "Content-Type";
         public const string FileName = "X-Forge-Filename";
+        public const string JobId = "X-Forge-Job-Id";
     }
 
     public async Task<UploadArtifactResult> ExecuteAsync(UploadArtifactCommand command, CancellationToken cancellationToken = default)
@@ -30,6 +33,7 @@ public sealed class UploadArtifact(IForgeDbContext db, IArtifactStore store, Art
         var errors = new ValidationErrors();
         var contentType = ValidateContentType(command.ContentType, errors);
         var fileName = ValidateFileName(command.FileName, errors);
+        var producedByJobId = await ValidateJobIdAsync(command.JobId, errors, cancellationToken);
         if (errors.Count > 0)
         {
             return new UploadInvalid(errors.ToDictionary());
@@ -47,7 +51,7 @@ public sealed class UploadArtifact(IForgeDbContext db, IArtifactStore store, Art
             return new ArtifactTooLarge(limits.MaxSizeBytes);
         }
 
-        var artifact = Artifact.Create(id, stored.StorageKey, stored.SizeBytes, stored.Sha256, contentType, fileName, clock.UtcNow);
+        var artifact = Artifact.Create(id, stored.StorageKey, stored.SizeBytes, stored.Sha256, contentType, fileName, producedByJobId, clock.UtcNow);
         db.Artifacts.Add(artifact);
         try
         {
@@ -80,6 +84,30 @@ public sealed class UploadArtifact(IForgeDbContext db, IArtifactStore store, Art
         }
 
         return value;
+    }
+
+    /// <summary>The job producing the artifact: checked before the content is read, so that an unknown job stores nothing.</summary>
+    private async Task<JobId?> ValidateJobIdAsync(string? jobId, ValidationErrors errors, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrEmpty(jobId))
+        {
+            return null;
+        }
+
+        if (!Guid.TryParseExact(jobId, "D", out var value) || value == Guid.Empty)
+        {
+            errors.Add(Fields.JobId, "The job id must be a UUID such as '01a26039-0f03-7177-b170-d9abf7b1041d'.");
+            return null;
+        }
+
+        var id = new JobId(value);
+        if (!await db.Jobs.AsNoTracking().IgnoreAutoIncludes().AnyAsync(job => job.Id == id, cancellationToken))
+        {
+            errors.Add(Fields.JobId, $"No job has the id {value}.");
+            return null;
+        }
+
+        return id;
     }
 
     private static string? ValidateFileName(string? fileName, ValidationErrors errors)

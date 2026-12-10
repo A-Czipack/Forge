@@ -224,6 +224,14 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "X-Forge-Job-Id",
+            "in": "header",
+            "description": "Id of the job whose attempt produces the artifact, recorded with it; sent by the workers. 400 when no job has this id. An empty value counts as absent.",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {

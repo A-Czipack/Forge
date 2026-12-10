@@ -19,7 +19,7 @@ public sealed class ArtifactPersistenceTests(PostgresDatabase database)
     [Fact]
     public async Task An_artifact_round_trips_with_its_metadata()
     {
-        var artifact = Artifact.Create(ArtifactId.New(_now), "ab/key", 5_000_000_000, Sha256, "text/csv; charset=utf-8", "orders.csv", _now);
+        var artifact = Artifact.Create(ArtifactId.New(_now), "ab/key", 5_000_000_000, Sha256, "text/csv; charset=utf-8", "orders.csv", null, _now);
         await using (var scope = database.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<IForgeDbContext>();
@@ -38,16 +38,38 @@ public sealed class ArtifactPersistenceTests(PostgresDatabase database)
     }
 
     [Fact]
+    public async Task An_artifact_round_trips_with_the_job_that_produced_it()
+    {
+        var job = Job.Submit(JobType.Parse("csv.transform"), System.Text.Json.JsonDocument.Parse("{}").RootElement, 1, null, null, "client-1", null, _now);
+        var artifact = Artifact.Create(ArtifactId.New(_now), "ef/key", 1, Sha256, "text/csv", "output.csv", job.Id, _now);
+        await using (var scope = database.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<IForgeDbContext>();
+            db.Jobs.Add(job);
+            db.Artifacts.Add(artifact);
+            await db.SaveChangesAsync(_cancellationToken);
+        }
+
+        await using (var scope = database.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<IForgeDbContext>();
+            var loaded = await db.Artifacts.AsNoTracking().SingleAsync(a => a.Id == artifact.Id, _cancellationToken);
+
+            Assert.Equal(job.Id, loaded.ProducedByJobId);
+            Assert.Equal(job.Id.Value, await ProducedByJobIdAsync(scope, artifact.Id));
+        }
+    }
+
+    [Fact]
     public async Task The_purge_of_the_producing_job_keeps_the_artifact()
     {
         var job = Job.Submit(JobType.Parse("csv.transform"), System.Text.Json.JsonDocument.Parse("{}").RootElement, 1, null, null, "client-1", null, _now);
-        var artifact = Artifact.Create(ArtifactId.New(_now), "cd/key", 1, Sha256, "text/csv", null, _now);
+        var artifact = Artifact.Create(ArtifactId.New(_now), "cd/key", 1, Sha256, "text/csv", null, job.Id, _now);
         await using var scope = database.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<ForgeDbContext>();
         db.Jobs.Add(job);
         db.Artifacts.Add(artifact);
         await db.SaveChangesAsync(_cancellationToken);
-        await db.Database.ExecuteSqlAsync($"UPDATE artifacts SET produced_by_job_id = {job.Id.Value} WHERE id = {artifact.Id.Value}", _cancellationToken);
         Assert.Equal(job.Id.Value, await ProducedByJobIdAsync(scope, artifact.Id));
 
         await db.Database.ExecuteSqlAsync($"DELETE FROM jobs WHERE id = {job.Id.Value}", _cancellationToken);

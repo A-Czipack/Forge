@@ -79,6 +79,7 @@ pub struct Lease {
 pub struct StoredArtifact {
     pub content_type: String,
     pub file_name: Option<String>,
+    pub job_id: Option<String>,
     pub content: Vec<u8>,
 }
 
@@ -303,6 +304,7 @@ impl FakeControlPlane {
                 StoredArtifact {
                     content_type: content_type.to_owned(),
                     file_name: None,
+                    job_id: None,
                     content,
                 },
             );
@@ -662,6 +664,7 @@ async fn upload(
             StoredArtifact {
                 content_type,
                 file_name: header("x-forge-filename"),
+                job_id: header("x-forge-job-id"),
                 content: content.to_vec(),
             },
         );

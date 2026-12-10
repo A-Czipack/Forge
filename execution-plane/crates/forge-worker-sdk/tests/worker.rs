@@ -502,9 +502,35 @@ async fn a_result_over_1_mib_is_sent_as_an_artifact() {
     let artifact = fake.state().artifacts[id].clone();
     assert_eq!(artifact.content_type, "application/json");
     assert_eq!(artifact.file_name.as_deref(), Some("result.json"));
+    assert_eq!(artifact.job_id.as_deref(), Some(over_limit.as_str()));
     assert_eq!(artifact.content.len(), MAX + 1);
     let stored: Value = serde_json::from_slice(&artifact.content).unwrap();
     assert_eq!(stored, json!({ "data": "x".repeat(MAX - 10) }));
+    worker.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn artifacts_created_by_a_handler_record_its_job() {
+    let fake = FakeControlPlane::start().await;
+    let producer = handler("demo.produce", |ctx, _| async move {
+        let artifact = ctx
+            .artifacts()
+            .upload("text/plain", Some("out.txt"), b"produced")
+            .await
+            .unwrap();
+        Ok(json!({ "output": artifact.uri }))
+    });
+    let worker = RunningWorker::start(fake.worker("worker-p", 1).handler(producer));
+
+    let job_id = fake.enqueue("demo.produce", json!({}));
+
+    let Outcome::Completed(result) = fake.wait_outcome(&job_id).await else {
+        panic!("the attempt must succeed");
+    };
+    let uri = result["output"].as_str().unwrap();
+    let artifact = fake.state().artifacts[uri.strip_prefix("artifact://").unwrap()].clone();
+    assert_eq!(artifact.job_id.as_deref(), Some(job_id.as_str()));
+    assert_eq!(artifact.content, b"produced");
     worker.stop().await.unwrap();
 }
 
