@@ -1,3 +1,4 @@
+using Forge.Domain.Artifacts;
 using Forge.Domain.Jobs;
 using Microsoft.EntityFrameworkCore;
 
@@ -14,6 +15,9 @@ public interface IForgeDbContext
     /// was read fails with <see cref="DbUpdateConcurrencyException"/> (optimistic concurrency on <c>row_version</c>).
     /// </summary>
     DbSet<Job> Jobs { get; }
+
+    /// <summary>Metadata of the artifacts; their content is in the <see cref="Artifacts.IArtifactStore"/>. Never updated.</summary>
+    DbSet<Artifact> Artifacts { get; }
 
     /// <summary>Commits the changes of the tracked aggregates in one transaction.</summary>
     Task<int> SaveChangesAsync(CancellationToken cancellationToken = default);

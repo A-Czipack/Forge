@@ -64,7 +64,7 @@ sequenceDiagram
         W->>CP: Heartbeat([lease_id], progress)
         CP-->>W: { extended_until, cancel_requested: [] }
     end
-    W->>CP: PUT artifact art_out (flux)
+    W->>CP: POST /api/v1/artifacts (flux) → art_out
     W->>CP: CompleteJob(lease_id, result { output: artifact://art_out })
     CP->>DB: UPDATE Succeeded (si bail valide)
 

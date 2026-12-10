@@ -83,7 +83,7 @@ Payload :
 
 ```json
 {
-  "input": "artifact://01JF3Q8Z…",
+  "input": "artifact://01a26039-0f03-7177-b170-d9abf7b1041d",
   "format":  { "delimiter": ",", "hasHeader": true, "encoding": "utf-8" },
   "operations": [
     { "op": "select", "columns": ["id", "name", "country"] },
@@ -97,7 +97,7 @@ Payload :
 Résultat :
 
 ```json
-{ "output": "artifact://01JF3R2K…", "rowsIn": 120000, "rowsOut": 18342 }
+{ "output": "artifact://01a2603b-5c1e-7a40-9d2f-3b8e0c6f1a27", "rowsIn": 120000, "rowsOut": 18342 }
 ```
 
 Les opérations exactes du MVP sont fixées dans la fiche [F013](../features/F013-worker-csv-transform.md).

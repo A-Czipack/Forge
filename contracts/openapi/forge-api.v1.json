@@ -2,7 +2,7 @@
   "openapi": "3.1.1",
   "info": {
     "title": "Forge API",
-    "description": "Public API of Forge, the distributed job execution engine: submit jobs and follow them.",
+    "description": "Public API of Forge, the distributed job execution engine: submit jobs, follow them, and exchange their files as artifacts.",
     "version": "v1"
   },
   "paths": {
@@ -207,10 +207,177 @@
           }
         }
       }
+    },
+    "/api/v1/artifacts": {
+      "post": {
+        "tags": [
+          "Artifacts"
+        ],
+        "summary": "Upload an artifact.",
+        "description": "Stores the request body, streamed, as a new immutable artifact, and answers 201 with its Location once it is completely stored. The body is the raw content, of any media type (Content-Type, application/octet-stream when absent). Above the maximum size (1 GiB by default), 413 and nothing is stored; an interrupted upload leaves nothing either.",
+        "operationId": "UploadArtifact",
+        "parameters": [
+          {
+            "name": "X-Forge-Filename",
+            "in": "header",
+            "description": "File name of the content, given back by the download: 1 to 255 characters, without path separator. An empty value counts as absent.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "Raw content of the artifact. Its Content-Type is stored and given back by the download.",
+          "content": {
+            "*/*": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtifactResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HttpValidationProblemDetails"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Payload Too Large",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/artifacts/{id}": {
+      "get": {
+        "tags": [
+          "Artifacts"
+        ],
+        "summary": "Download an artifact.",
+        "description": "Content of the artifact, streamed, with its media type, its Content-Length, its SHA-256 as ETag (If-None-Match answers 304) and, when it was uploaded with a file name, a Content-Disposition attachment.",
+        "operationId": "DownloadArtifact",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Artifact id, as returned by the upload.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Content of the artifact, in the media type it was uploaded with.",
+            "headers": {
+              "ETag": {
+                "description": "SHA-256 of the content, quoted: 64 lowercase hexadecimal digits.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Length": {
+                "description": "Size of the content, in bytes.",
+                "schema": {
+                  "type": "integer"
+                }
+              },
+              "Content-Disposition": {
+                "description": "attachment with the file name of the upload; absent when it had none.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "*/*": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "If-None-Match matches the ETag: the content is unchanged (artifacts are immutable)."
+          }
+        }
+      }
     }
   },
   "components": {
     "schemas": {
+      "ArtifactResponse": {
+        "required": [
+          "id",
+          "uri",
+          "sizeBytes",
+          "sha256",
+          "contentType"
+        ],
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Artifact id (UUIDv7).",
+            "format": "uuid"
+          },
+          "uri": {
+            "type": "string",
+            "description": "Reference of the artifact in job payloads and results: artifact://{id}."
+          },
+          "sizeBytes": {
+            "type": "integer",
+            "description": "Size of the content, in bytes.",
+            "format": "int64"
+          },
+          "sha256": {
+            "type": "string",
+            "description": "SHA-256 of the content, in lowercase hexadecimal; also the ETag of the download."
+          },
+          "contentType": {
+            "type": "string",
+            "description": "Media type of the content, as uploaded (application/octet-stream when none was given)."
+          }
+        },
+        "description": "Artifact stored by `POST /api/v1/artifacts`."
+      },
       "AttemptOutcome": {
         "enum": [
           "Running",
@@ -677,6 +844,9 @@
   "tags": [
     {
       "name": "Jobs"
+    },
+    {
+      "name": "Artifacts"
     }
   ]
 }

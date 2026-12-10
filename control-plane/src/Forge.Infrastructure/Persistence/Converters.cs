@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Forge.Domain.Artifacts;
 using Forge.Domain.Jobs;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
@@ -6,6 +7,8 @@ using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 namespace Forge.Infrastructure.Persistence;
 
 internal sealed class JobIdConverter() : ValueConverter<JobId, Guid>(id => id.Value, value => new JobId(value));
+
+internal sealed class ArtifactIdConverter() : ValueConverter<ArtifactId, Guid>(id => id.Value, value => new ArtifactId(value));
 
 internal sealed class LeaseIdConverter() : ValueConverter<LeaseId, Guid>(id => id.Value, value => new LeaseId(value));
 

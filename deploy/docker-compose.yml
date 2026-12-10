@@ -63,10 +63,13 @@ services:
       Kestrel__Endpoints__Https__Url: https://+:7080
       Kestrel__Certificates__Default__Path: /certs/forge-api.crt
       Kestrel__Certificates__Default__KeyPath: /certs/forge-api.key
+      # Artifact contents (F008), kept across restarts in the forge-artifacts volume.
+      Artifacts__RootPath: /var/lib/forge/artifacts
     ports:
       - "${FORGE_API_PORT:-7080}:7080"
     volumes:
       - forge-certs:/certs:ro
+      - forge-artifacts:/var/lib/forge/artifacts
     healthcheck:
       test: ["CMD", "curl", "-fsS", "--cacert", "/certs/ca.crt", "https://localhost:7080/health"]
       interval: 5s
@@ -94,3 +97,4 @@ services:
 volumes:
   postgres-data:
   forge-certs:
+  forge-artifacts:

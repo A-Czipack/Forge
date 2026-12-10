@@ -88,7 +88,7 @@ cargo fmt --manifest-path execution-plane/Cargo.toml --check
 
 Les tests d'intégration de `Forge.Infrastructure.Tests` démarrent PostgreSQL avec Testcontainers : Docker doit tourner.
 
-Le Control Plane écoute en HTTPS sur `https://localhost:7080` ([ADR-0013](docs/adr/0013-tls-sur-tous-les-endpoints-control-plane.md)). Lancé avec `dotnet run` (environnement `Development`), il se connecte au PostgreSQL local de docker-compose et applique les migrations au démarrage : démarrer d'abord les dépendances (voir [Démarrage local](#démarrage-local)). Vérifications des contrats (buf) et test d'interopérabilité .NET ↔ Rust : voir [contracts/README.md](contracts/README.md).
+Le Control Plane écoute en HTTPS sur `https://localhost:7080` ([ADR-0013](docs/adr/0013-tls-sur-tous-les-endpoints-control-plane.md)). Lancé avec `dotnet run` (environnement `Development`), il se connecte au PostgreSQL local de docker-compose et applique les migrations au démarrage : démarrer d'abord les dépendances (voir [Démarrage local](#démarrage-local)). Il range le contenu des artefacts dans `control-plane/src/Forge.Api/.artifacts/` (ignoré par Git ; `Artifacts__RootPath` pour le changer). Vérifications des contrats (buf) et test d'interopérabilité .NET ↔ Rust : voir [contracts/README.md](contracts/README.md).
 
 Pour PostgreSQL et l'environnement complet en conteneurs, voir [Démarrage local](#démarrage-local).
 
@@ -121,6 +121,7 @@ docker compose -f deploy/docker-compose.yml --profile apps up -d --build
 ```
 
 - Le service ponctuel `forge-migrate` applique les migrations (`Forge.Api migrate`) avant le démarrage du Control Plane.
+- Le contenu des artefacts est conservé dans le volume `forge_forge-artifacts`.
 - Au premier lancement, le service `certs` crée une CA locale et le certificat TLS du Control Plane dans le volume `forge_forge-certs` ([ADR-0013](docs/adr/0013-tls-sur-tous-les-endpoints-control-plane.md)).
 - Le Control Plane répond sur `https://localhost:7080`. Pour vérifier sa santé sans faire confiance à la CA locale :
 
@@ -146,7 +147,7 @@ Arrêt (les données sont conservées) :
 docker compose -f deploy/docker-compose.yml --profile apps down
 ```
 
-Ajouter `-v` à cette commande supprime aussi la base et les certificats. Le port 7080 est le même que celui de `dotnet run` : pour faire tourner les deux, changer `FORGE_API_PORT` dans `deploy/.env`.
+Ajouter `-v` à cette commande supprime aussi la base, les artefacts et les certificats. Le port 7080 est le même que celui de `dotnet run` : pour faire tourner les deux, changer `FORGE_API_PORT` dans `deploy/.env`.
 
 ## Contribuer
 

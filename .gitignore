@@ -18,6 +18,10 @@ target/
 !.env.example
 appsettings.*.local.json
 
+# --- Local data ---
+# Artifact contents of a Control Plane run locally (Artifacts:RootPath in development).
+.artifacts/
+
 # --- Editors & OS ---
 .idea/
 .vscode/*
