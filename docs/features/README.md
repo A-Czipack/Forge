@@ -13,21 +13,12 @@
 
 Décision utilisateur : **le MVP ne livre que le worker CSV** (`csv.transform`). Les workers SQL et HTTP viennent après le MVP. Le MVP s'arrête quand le test bout en bout F015 passe : soumission REST → exécution par le worker CSV → résultat consultable et fichier téléchargeable.
 
-## Vérifications en attente
-
-Critères d'acceptation de features `Terminée` qui ne peuvent être constatés qu'une fois le dépôt sur GitHub (pas encore de remote) :
-
-- [ ] F001 — la CI passe sur `ubuntu-latest` (commandes .NET et Rust sous Linux).
-- [ ] F001 — une PR limitée à `docs/` ne déclenche aucun workflow.
-- [ ] F002 — le workflow `contracts` passe (`buf lint`, `buf format`, `buf breaking`).
-- [ ] F002 — le workflow `interop` passe (test Rust contre `Forge.Api` démarré, en TLS).
-
 ## Lot 0 — Fondations
 
 | ID | Feature | Statut | Dépend de |
 |---|---|---|---|
-| [F001](F001-squelette-monorepo-ci.md) | Squelette du monorepo et CI | Terminée (réserve) | — |
-| [F002](F002-contrats-protobuf-v1.md) | Contrats Protobuf v1 et génération de code | Terminée (réserve) | F001 |
+| [F001](F001-squelette-monorepo-ci.md) | Squelette du monorepo et CI | Terminée | — |
+| [F002](F002-contrats-protobuf-v1.md) | Contrats Protobuf v1 et génération de code | Terminée | F001 |
 | [F003](F003-environnement-local.md) | Environnement local (docker-compose) | Terminée | F001 |
 
 ## Lot 1 — MVP : un job CSV de bout en bout

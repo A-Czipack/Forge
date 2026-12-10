@@ -1,6 +1,6 @@
 # F002 — Contrats Protobuf v1 et génération de code
 
-- **Statut** : Terminée (réserve : workflows CI au premier push)
+- **Statut** : Terminée
 - **Lot** : 0 — Fondations
 - **Dépend de** : F001
 - **ADR liées** : [0004](../adr/0004-grpc-protobuf-workers.md), [0002](../adr/0002-monorepo-contrats-partages.md), [0013](../adr/0013-tls-sur-tous-les-endpoints-control-plane.md)
@@ -37,9 +37,7 @@ Implémentation des RPC (F009–F011).
 
 ## Questions / décisions
 
-- 2026-12-09 — F001 passée à `Terminée` avec réserve avant de démarrer F002 (décision utilisateur, voir la fiche F001).
 - 2026-12-09 — Exposition du gRPC : **TLS partout**, un seul port HTTPS pour REST et gRPC (décision utilisateur) → [ADR-0013](../adr/0013-tls-sur-tous-les-endpoints-control-plane.md).
 - 2026-12-09 — Test d'interopérabilité : test Rust `#[ignore]` qui lit `FORGE_CONTROL_PLANE_URL` (et `FORGE_CONTROL_PLANE_CA_CERT`) ; un workflow CI dédié démarre `Forge.Api` puis le lance. `cargo test` ordinaire ne dépend pas du SDK .NET (décision utilisateur).
 - 2026-12-09 — buf en local via l'image Docker officielle ; en CI via `bufbuild/buf-action` à la même version (décision utilisateur).
-- 2026-12-09 — F002 passée à `Terminée` avec la même réserve que F001 : les workflows `contracts` et `interop` n'ont pas encore tourné sur GitHub (suivi dans l'[index du backlog](README.md#vérifications-en-attente)).
 - *Ouverte, pour F003* : production et montage du certificat TLS dans docker-compose (consignée dans la fiche F003).

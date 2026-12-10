@@ -1,6 +1,6 @@
 # F001 — Squelette du monorepo et CI
 
-- **Statut** : Terminée (réserve : constats CI au premier push)
+- **Statut** : Terminée
 - **Lot** : 0 — Fondations
 - **Dépend de** : —
 - **ADR liées** : [0002](../adr/0002-monorepo-contrats-partages.md), [0003](../adr/0003-control-plane-dotnet-execution-plane-rust.md)
@@ -17,13 +17,13 @@ Disposer d'une structure de dépôt qui compile, se teste et se vérifie automat
 - `execution-plane/Cargo.toml` (workspace) avec `forge-worker-sdk` (lib) et `forge-worker-csv` (bin) vides ; `rust-toolchain.toml`, `rustfmt.toml`, lints Clippy au niveau workspace.
 - `Forge.Api` répond `200` sur `GET /health`.
 - `forge-worker-csv` démarre, journalise sa version et s'arrête proprement sur Ctrl+C.
-- CI GitHub Actions : jobs .NET (build, test, format) et Rust (build, test, clippy, fmt), déclenchés selon les chemins modifiés.
+- CI GitHub Actions sur `ubuntu-latest` : jobs .NET (build, test, format) et Rust (build, test, clippy, fmt), déclenchés selon les chemins modifiés.
 - `.gitignore` adapté aux deux écosystèmes.
 
 ## Critères d'acceptation
 
-- [ ] Les commandes de `AGENTS.md` §5 et §6 passent en local sous Windows et Linux. *Windows : vérifié le 2026-12-09. Linux : à constater sur le premier run CI (matrice `ubuntu-latest` + `windows-latest`).*
-- [ ] Une PR qui ne touche que `docs/` ne déclenche ni le job .NET ni le job Rust. *Assuré par les filtres `paths` des workflows ; à constater sur une première PR, le dépôt n'ayant pas encore de remote.*
+- [x] Les commandes de `AGENTS.md` §5 et §6 passent en local sous Windows et en CI sous Linux (`ubuntu-latest`). *Windows : vérifié le 2026-12-09 sur le poste de développement. Linux : constaté après le push sur GitHub (confirmation utilisateur du 2026-12-10). Il n'y a pas de CI Windows (décision utilisateur du 2026-12-10, voir [F005](F005-persistance-postgresql.md#questions--décisions)).*
+- [x] Une PR qui ne touche que `docs/` ne déclenche ni le job .NET ni le job Rust. *Assuré par les filtres `paths` des workflows ; réserve levée après le push sur GitHub (confirmation utilisateur du 2026-12-10).*
 - [x] Un warning de compilation .NET ou Clippy fait échouer la CI. *`TreatWarningsAsErrors`, `RUSTFLAGS=-D warnings`, `clippy -D warnings` ; vérifié en local en injectant un warning de chaque côté.*
 - [x] Un test d'architecture vérifie que `Forge.Domain` ne référence aucun autre projet ni package d'infrastructure. *`Forge.Domain.Tests/ArchitectureTests` ; les autres couches ont aussi leur test de dépendances.*
 
@@ -42,4 +42,3 @@ Contrats Protobuf (F002), docker-compose (F003), toute logique métier.
 ## Questions / décisions
 
 - Plateforme CI : GitHub Actions — confirmé par l'utilisateur le 2026-12-09 (le dépôt n'a pas encore de remote).
-- 2026-12-09 — décision utilisateur : F001 passe à `Terminée` avec une réserve. Les deux critères non cochés (Linux, PR limitée à `docs/`) seront constatés au premier push sur GitHub ; la réserve est suivie dans l'[index du backlog](README.md#vérifications-en-attente).
