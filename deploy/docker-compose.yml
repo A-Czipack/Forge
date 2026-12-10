@@ -1,0 +1,79 @@
+# Local development environment for Forge (feature F003). See README.md, "Démarrage local".
+#
+#   docker compose -f deploy/docker-compose.yml up -d                     -> PostgreSQL only
+#   docker compose -f deploy/docker-compose.yml --profile apps up --build -> + Control Plane and CSV worker
+#
+# Defaults are local development values: override them in deploy/.env (see .env.example).
+name: forge
+
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-forge}
+      POSTGRES_USER: ${POSTGRES_USER:-forge}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-forge-local-only}
+    ports:
+      - "${FORGE_POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+      start_period: 5s
+
+  # One-shot: creates a local CA and the Control Plane TLS certificate (ADR-0013)
+  # in the forge-certs volume on first start; does nothing when they already exist.
+  certs:
+    profiles: [apps]
+    build: ./certs
+    volumes:
+      - forge-certs:/certs
+
+  forge-api:
+    profiles: [apps]
+    build:
+      context: ..
+      dockerfile: deploy/docker/forge-api.Dockerfile
+    depends_on:
+      certs:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+    environment:
+      Kestrel__Endpoints__Https__Url: https://+:7080
+      Kestrel__Certificates__Default__Path: /certs/forge-api.crt
+      Kestrel__Certificates__Default__KeyPath: /certs/forge-api.key
+    ports:
+      - "${FORGE_API_PORT:-7080}:7080"
+    volumes:
+      - forge-certs:/certs:ro
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "--cacert", "/certs/ca.crt", "https://localhost:7080/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 5s
+
+  forge-worker-csv:
+    profiles: [apps]
+    build:
+      context: ..
+      dockerfile: deploy/docker/forge-worker-csv.Dockerfile
+    depends_on:
+      forge-api:
+        condition: service_healthy
+    environment:
+      FORGE_CONTROL_PLANE_URL: https://forge-api:7080
+      FORGE_CONTROL_PLANE_CA_CERT: /certs/ca.crt
+      RUST_LOG: ${RUST_LOG:-info}
+    volumes:
+      - forge-certs:/certs:ro
+    # The worker stops cleanly on Ctrl+C (SIGINT); SIGTERM handling comes with F022.
+    stop_signal: SIGINT
+
+volumes:
+  postgres-data:
+  forge-certs:

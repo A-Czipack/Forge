@@ -1,0 +1,15 @@
+# Build context of the images in deploy/docker (repository root).
+.git
+.github
+.vs
+.idea
+.vscode
+docs
+deploy
+**/bin
+**/obj
+**/TestResults
+execution-plane/target
+**/*.user
+**/.env
+**/.env.*

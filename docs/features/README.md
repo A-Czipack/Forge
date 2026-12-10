@@ -28,7 +28,7 @@ Critères d'acceptation de features `Terminée` qui ne peuvent être constatés 
 |---|---|---|---|
 | [F001](F001-squelette-monorepo-ci.md) | Squelette du monorepo et CI | Terminée (réserve) | — |
 | [F002](F002-contrats-protobuf-v1.md) | Contrats Protobuf v1 et génération de code | Terminée (réserve) | F001 |
-| [F003](F003-environnement-local.md) | Environnement local (docker-compose) | Validée | F001 |
+| [F003](F003-environnement-local.md) | Environnement local (docker-compose) | Terminée | F001 |
 
 ## Lot 1 — MVP : un job CSV de bout en bout
 

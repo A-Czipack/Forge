@@ -65,7 +65,6 @@ docs/
   features/         backlog et spécifications fonctionnelles
 ```
 
-`deploy/` est créé par [F003](docs/features/F003-environnement-local.md).
 
 ## Prérequis
 
@@ -89,7 +88,52 @@ cargo fmt --manifest-path execution-plane/Cargo.toml --check
 
 Le Control Plane écoute en HTTPS sur `https://localhost:7080` ([ADR-0013](docs/adr/0013-tls-sur-tous-les-endpoints-control-plane.md)). Vérifications des contrats (buf) et test d'interopérabilité .NET ↔ Rust : voir [contracts/README.md](contracts/README.md).
 
-La section « Démarrage local » (docker-compose) sera ajoutée par [F003](docs/features/F003-environnement-local.md).
+Pour PostgreSQL et l'environnement complet en conteneurs, voir [Démarrage local](#démarrage-local).
+
+## Démarrage local
+
+Prérequis : Docker (Docker Desktop sous Windows). Les commandes se lancent depuis la racine du dépôt.
+
+**Dépendances seules** (PostgreSQL 17), pour développer et tester sur le poste :
+
+```powershell
+docker compose -f deploy/docker-compose.yml up -d
+```
+
+PostgreSQL écoute sur `localhost:5432` (base et utilisateur `forge`, mot de passe `forge-local-only` : valeurs de développement uniquement). Pour les changer, copier `deploy/.env.example` en `deploy/.env` (ignoré par Git).
+
+**Environnement complet** (profil `apps`) : PostgreSQL, Control Plane et worker CSV, construits depuis les sources :
+
+```powershell
+docker compose -f deploy/docker-compose.yml --profile apps up -d --build
+```
+
+- Au premier lancement, le service `certs` crée une CA locale et le certificat TLS du Control Plane dans le volume `forge_forge-certs` ([ADR-0013](docs/adr/0013-tls-sur-tous-les-endpoints-control-plane.md)).
+- Le Control Plane répond sur `https://localhost:7080`. Pour vérifier sa santé sans faire confiance à la CA locale :
+
+  ```powershell
+  curl.exe -k https://localhost:7080/health
+  ```
+
+- Pour faire confiance à la CA locale (outils, test d'interopérabilité de [contracts/README.md](contracts/README.md)), l'extraire du conteneur `certs` :
+
+  ```powershell
+  docker cp forge-certs-1:/certs/ca.crt "$env:TEMP\forge-ca.crt"
+  ```
+
+- Journaux du worker :
+
+  ```powershell
+  docker compose -f deploy/docker-compose.yml logs -f forge-worker-csv
+  ```
+
+Arrêt (les données sont conservées) :
+
+```powershell
+docker compose -f deploy/docker-compose.yml --profile apps down
+```
+
+Ajouter `-v` à cette commande supprime aussi la base et les certificats. Le port 7080 est le même que celui de `dotnet run` : pour faire tourner les deux, changer `FORGE_API_PORT` dans `deploy/.env`.
 
 ## Contribuer
 

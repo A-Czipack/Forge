@@ -36,7 +36,7 @@ docs/
   features/                ← backlog et spécifications fonctionnelles
 ```
 
-`control-plane/` et `execution-plane/` existent depuis F001, `contracts/` depuis F002 ; `deploy/` est créé par F003. `global.json` et `rust-toolchain.toml` sont à la racine : lancer les commandes ci-dessous depuis la racine.
+`control-plane/` et `execution-plane/` existent depuis F001, `contracts/` depuis F002, `deploy/` depuis F003 (docker-compose, Dockerfiles dans `deploy/docker/`, contexte de build = racine du dépôt). `global.json` et `rust-toolchain.toml` sont à la racine : lancer les commandes ci-dessous depuis la racine.
 
 ## 3. Méthode de travail (obligatoire)
 
