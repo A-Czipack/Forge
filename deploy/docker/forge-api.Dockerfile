@@ -14,6 +14,8 @@ FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
 RUN apt-get update \
     && apt-get install -y --no-install-recommends curl \
     && rm -rf /var/lib/apt/lists/*
+# Artifact directory (F008), owned by the application user: a named volume mounted here starts with this owner.
+RUN mkdir -p /var/lib/forge/artifacts && chown "$APP_UID" /var/lib/forge/artifacts
 WORKDIR /app
 COPY --from=build /app ./
 USER $APP_UID

@@ -5,7 +5,7 @@ namespace Forge.Api.Tests;
 
 /// <summary>
 /// Hosts Forge.Api in memory. The "Testing" environment skips the migrations applied at startup
-/// in development; the connection string is never opened by these tests.
+/// in development; the connection string is never opened by these tests, nor the artifact directory written.
 /// </summary>
 public sealed class ForgeApiFactory : WebApplicationFactory<Program>
 {
@@ -13,5 +13,6 @@ public sealed class ForgeApiFactory : WebApplicationFactory<Program>
     {
         builder.UseEnvironment("Testing");
         builder.UseSetting("ConnectionStrings:Forge", "Host=localhost;Database=forge-api-tests");
+        builder.UseSetting("Artifacts:RootPath", Path.Combine(Path.GetTempPath(), "forge-api-tests", "unused-artifacts"));
     }
 }

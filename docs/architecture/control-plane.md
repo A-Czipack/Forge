@@ -35,8 +35,8 @@ Préfixe `/api/v1`, JSON, erreurs au format `application/problem+json` (RFC 9457
 | `GET` | `/jobs/{id}` | État, tentatives, résultat ou dernière erreur. |
 | `GET` | `/jobs?type=&status=&cursor=` | Liste paginée (curseur). |
 | `POST` | `/jobs/{id}/cancel` | Demande d'annulation. → `202`, ou `409` si terminal. |
-| `POST` | `/artifacts` | Téléverser un fichier (flux). → `201 { id, uri, size, sha256 }`. |
-| `GET` | `/artifacts/{id}` | Télécharger un fichier (flux). |
+| `POST` | `/artifacts` | Téléverser un fichier (flux). → `201 { id, uri, sizeBytes, sha256, contentType }`. |
+| `GET` | `/artifacts/{id}` | Télécharger un fichier (flux), `ETag` = sha256. |
 
 Soumission (F006, cas d'usage `SubmitJob`) :
 
@@ -52,6 +52,14 @@ Consultation (F007, cas d'usage `GetJob` et `ListJobs`) :
 - Pagination par clé (*keyset*) sur `(created_at, id)` décroissants, servie par les index `ix_jobs_created_at` et `ix_jobs_status_created_at` : `nextCursor` (null sur la dernière page) désigne le dernier job de la page, la page suivante reprend strictement après. Un job n'est donc listé qu'une fois quoi qu'on soumette pendant le parcours, et les jobs soumis après la première page n'apparaissent pas dans les suivantes. Le curseur est opaque (base64url de `created_at` et de l'identifiant, non signé) et se réutilise avec les mêmes filtres.
 - Tous les champs sont toujours présents, `null` quand ils n'ont pas de valeur. Pas encore de restriction aux jobs du client (F023).
 
+Artefacts (F008, cas d'usage `UploadArtifact` et `DownloadArtifact`, [ADR-0009](../adr/0009-donnees-volumineuses-par-reference.md)) :
+
+- `POST /artifacts` : le corps est le contenu brut, lu en flux, de n'importe quel type (`Content-Type` stocké tel quel, `application/octet-stream` s'il est absent ; `400` s'il est mal formé ou dépasse 255 caractères). En-tête facultatif `X-Forge-Filename` : 1 à 255 caractères, sans `/`, `\`, caractère de contrôle, ni `.`/`..` (`400` sinon ; vide = absent). → `201` + `Location` + `{ id, uri, sizeBytes, sha256, contentType }` ; `uri` vaut `artifact://{id}` (UUIDv7) et `sha256` est en hexadécimal minuscule. Erreurs `400` par en-tête (`Content-Type`, `X-Forge-Filename`).
+- Taille maximale `Artifacts:MaxSizeBytes` (défaut 1 Gio) : `413` problem+json (extension `maxSizeBytes`) dès la lecture si `Content-Length` la dépasse, sinon dès que le flux la dépasse ; rien n'est conservé. La limite de corps de Kestrel (30 Mo par défaut) est levée pour cet endpoint.
+- `GET /artifacts/{id}` → `200` en flux avec le `Content-Type` du téléversement, `Content-Length`, `ETag: "<sha256>"` (`If-None-Match` correspondant → `304`) et, si un nom de fichier a été donné, `Content-Disposition: attachment; filename=…; filename*=UTF-8''…`. `404` problem+json pour un identifiant inconnu ou qui n'est pas un UUID.
+- Un artefact est immuable : ni modification ni suppression par l'API (purge : F029). Deux téléversements du même contenu font deux artefacts.
+- Stockage : `IArtifactStore` (`Forge.Application`), implémenté par `FileSystemArtifactStore` sous `Artifacts:RootPath` (obligatoire, relatif à la racine de contenu de l'hôte ; inutile pour `Forge.Api migrate`). Le contenu est écrit dans `{racine}/.tmp/{id}.tmp` en calculant taille et SHA-256, vidé sur disque, puis renommé en `{racine}/{xx}/{id}` (`xx` : deux derniers chiffres hexadécimaux de l'identifiant) ; la ligne `artifacts` n'est insérée qu'ensuite. Une erreur, un dépassement ou une coupure du client supprime le temporaire ; un échec de l'insertion supprime le fichier final : un artefact visible a toujours son contenu complet. Les temporaires laissés par un plantage du Control Plane seront purgés par F029.
+
 Exemple de soumission :
 
 ```http
@@ -62,7 +70,7 @@ Content-Type: application/json
 {
   "type": "csv.transform",
   "payload": {
-    "input": "artifact://01JF3Q8Z…",
+    "input": "artifact://01a26039-0f03-7177-b170-d9abf7b1041d",
     "operations": [
       { "op": "select", "columns": ["id", "name", "country"] },
       { "op": "filter", "column": "country", "equals": "FR" }

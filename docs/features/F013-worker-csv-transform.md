@@ -40,6 +40,10 @@ Idempotence : l'artefact de sortie est créé pour la tentative ; rejouer produi
 - [ ] Champs contenant délimiteur, guillemets et sauts de ligne préservés à l'identique.
 - [ ] `rowsIn` / `rowsOut` exacts (en-tête exclu).
 
+## Questions / décisions
+
+- *Lien entre l'artefact de sortie et son job (2026-12-10, reporté par F008)* : la colonne `artifacts.produced_by_job_id` existe (nullable, `ON DELETE SET NULL`) mais `POST /api/v1/artifacts` ne la renseigne pas. À décider pendant F013 : comment le worker l'indique (en-tête de téléversement, résultat du job…) et si elle est renseignée au MVP.
+
 ## Hors périmètre
 
 Autres encodages, typage des colonnes, tri, agrégations, jointures : candidats pour une future `csv.transform.v2` ou d'autres types.

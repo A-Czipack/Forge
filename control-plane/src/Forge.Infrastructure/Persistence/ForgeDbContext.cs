@@ -1,4 +1,5 @@
 using Forge.Application;
+using Forge.Domain.Artifacts;
 using Forge.Domain.Jobs;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
@@ -31,6 +32,8 @@ public sealed class ForgeDbContext(DbContextOptions<ForgeDbContext> options) : D
     private static readonly string[] _workerStatuses = ["Online", "Draining", "Offline"];
 
     public DbSet<Job> Jobs => Set<Job>();
+
+    public DbSet<Artifact> Artifacts => Set<Artifact>();
 
     /// <summary>Provider options shared by the application and the design-time tooling.</summary>
     public static void Configure(DbContextOptionsBuilder options, string connectionString)
@@ -121,6 +124,7 @@ public sealed class ForgeDbContext(DbContextOptions<ForgeDbContext> options) : D
     protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
     {
         configurationBuilder.Properties<JobId>().HaveConversion<JobIdConverter>();
+        configurationBuilder.Properties<ArtifactId>().HaveConversion<ArtifactIdConverter>();
         configurationBuilder.Properties<LeaseId>().HaveConversion<LeaseIdConverter>();
         configurationBuilder.Properties<JobType>().HaveConversion<JobTypeConverter>();
         configurationBuilder.Properties<JobStatus>().HaveConversion<string>();
@@ -132,6 +136,7 @@ public sealed class ForgeDbContext(DbContextOptions<ForgeDbContext> options) : D
         ConfigureJobs(modelBuilder.Entity<Job>());
         ConfigureAttempts(modelBuilder.Entity<Attempt>());
         ConfigureWorkers(modelBuilder.SharedTypeEntity<Dictionary<string, object>>(Workers));
+        ConfigureArtifacts(modelBuilder.Entity<Artifact>());
     }
 
     private static void ConfigureJobs(EntityTypeBuilder<Job> job)
@@ -265,6 +270,35 @@ public sealed class ForgeDbContext(DbContextOptions<ForgeDbContext> options) : D
         worker.IndexerProperty<DateTimeOffset>("RegisteredAt");
         worker.IndexerProperty<DateTimeOffset?>("LastHeartbeatAt");
         worker.HasKey("Id");
+    }
+
+    private static void ConfigureArtifacts(EntityTypeBuilder<Artifact> artifact)
+    {
+        artifact.ToTable("artifacts", table =>
+        {
+            table.HasCheckConstraint("ck_artifacts_size_bytes", "size_bytes >= 0");
+            table.HasCheckConstraint("ck_artifacts_sha256", "sha256 ~ '^[0-9a-f]{64}$'");
+        });
+
+        artifact.HasKey(a => a.Id);
+        artifact.Property(a => a.Id).ValueGeneratedNever();
+        artifact.Property(a => a.StorageKey);
+        artifact.Property(a => a.SizeBytes);
+        artifact.Property(a => a.Sha256);
+        artifact.Property(a => a.ContentType);
+        artifact.Property(a => a.FileName);
+        artifact.Property(a => a.CreatedAt);
+        artifact.Ignore(a => a.Uri);
+
+        // Job that produced the artifact: not carried by the domain yet, always null until the CSV worker (F013).
+        // An artifact outlives the purge of its job (F029).
+        artifact.Property<JobId?>("ProducedByJobId");
+        artifact.HasOne<Job>()
+            .WithMany()
+            .HasForeignKey("ProducedByJobId")
+            .HasConstraintName("fk_artifacts_jobs_produced_by_job_id")
+            .OnDelete(DeleteBehavior.SetNull);
+        artifact.HasIndex("ProducedByJobId").HasDatabaseName("ix_artifacts_produced_by_job_id");
     }
 
     private static string InList(string column, IEnumerable<string> values) =>

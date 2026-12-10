@@ -1,6 +1,6 @@
 # Modèle de données (PostgreSQL)
 
-> Les migrations EF Core de `control-plane/src/Forge.Infrastructure/Persistence/Migrations` font foi ([F005](../features/F005-persistance-postgresql.md)). Tables `jobs`, `job_attempts` et `workers` créées par F005 ; `artifacts` arrive avec F008.
+> Les migrations EF Core de `control-plane/src/Forge.Infrastructure/Persistence/Migrations` font foi ([F005](../features/F005-persistance-postgresql.md)). Tables `jobs`, `job_attempts` et `workers` créées par F005 ; `artifacts` par F008.
 
 ## 1. Schéma
 
@@ -62,7 +62,8 @@ erDiagram
         bigint size_bytes
         text sha256
         text content_type
-        uuid produced_by_job_id
+        text file_name
+        uuid produced_by_job_id FK
         timestamptz created_at
     }
 ```
@@ -77,6 +78,7 @@ erDiagram
 | `jobs (created_at DESC)` + `(status, created_at DESC)` | `ix_jobs_created_at`, `ix_jobs_status_created_at` | Listes paginées. |
 | `UNIQUE job_attempts (job_id, attempt)` | `ux_job_attempts_job_id_attempt` | Tentatives d'un job, dans l'ordre. |
 | `job_attempts (worker_id)` | `ix_job_attempts_worker_id` | Clé étrangère vers `workers`. |
+| `artifacts (produced_by_job_id)` | `ix_artifacts_produced_by_job_id` | Clé étrangère vers `jobs`. |
 
 ## 3. Requête de prise de bail (principe)
 
@@ -118,4 +120,5 @@ RETURNING j.*;
 - Autovacuum de `jobs` plus agressif que les valeurs par défaut (`autovacuum_vacuum_scale_factor = 0.05`, `autovacuum_analyze_scale_factor = 0.02`), la table étant très mise à jour ([ADR-0006](../adr/0006-postgresql-stockage-et-file.md)).
 - Application des migrations : au démarrage de `Forge.Api` en environnement `Development` ; ailleurs par `Forge.Api migrate` (service `forge-migrate` de docker-compose).
 - `payload` et `result` plafonnés (1 Mio) ; au-delà, passer par un artefact.
+- `artifacts` (F008) : métadonnées d'un contenu rangé dans le stockage d'artefacts sous `storage_key` (clé relative, propre au stockage). Ligne insérée une seule fois, une fois le contenu complet, et jamais mise à jour. `CHECK size_bytes >= 0` et `sha256 ~ '^[0-9a-f]{64}$'`. `file_name` : nom donné au téléversement (`X-Forge-Filename`), null sinon. `produced_by_job_id` → `jobs` avec `ON DELETE SET NULL` (l'artefact survit à la purge de son job) ; propriété fantôme d'EF, toujours null jusqu'au worker CSV (F013).
 - Rétention (Q5, réponse du 2026-12-09) : jobs terminés conservés 30 jours, artefacts 7 jours ; purge livrée par F029.

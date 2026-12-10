@@ -29,7 +29,7 @@ Décision utilisateur : **le MVP ne livre que le worker CSV** (`csv.transform`).
 | [F005](F005-persistance-postgresql.md) | Persistance PostgreSQL et migrations | Terminée | F003, F004 |
 | [F006](F006-api-soumission-job.md) | API de soumission de job | Terminée | F005 |
 | [F007](F007-api-consultation-jobs.md) | API de consultation des jobs | Terminée | F005 |
-| [F008](F008-stockage-artefacts.md) | Stockage et API d'artefacts | Validée | F005 |
+| [F008](F008-stockage-artefacts.md) | Stockage et API d'artefacts | Terminée | F005 |
 | [F009](F009-enregistrement-workers.md) | Enregistrement des workers (gRPC) | Validée | F002, F005 |
 | [F010](F010-attribution-par-bail.md) | Attribution des jobs par bail | Validée | F009 |
 | [F011](F011-heartbeat-et-resultat.md) | Heartbeat et remontée du résultat | Validée | F010 |
@@ -62,7 +62,7 @@ Décision utilisateur du 2026-12-09 (Q3) : la notification par webhook est néce
 | F025 | Métriques de file et de workers, health checks | Proposée |
 | F026 | Authentification des workers (jeton ou mTLS) | Proposée |
 | F028 | Priorités et jobs différés (`runAt`) | Proposée |
-| F029 | Rétention et purge des jobs (30 j) et artefacts (7 j) | Proposée |
+| F029 | Rétention et purge des jobs (30 j) et artefacts (7 j), y compris les fichiers temporaires d'artefacts laissés par un plantage du Control Plane | Proposée |
 | F030 | Stockage d'artefacts S3 compatible | Proposée |
 
 ## Lot 4 — Post-MVP : nouveaux workers
