@@ -8,9 +8,9 @@ namespace Forge.Api.Tests.Artifacts;
 /// <summary>
 /// Acceptance criteria of F008 on a real Kestrel server: a 500 MB artifact goes up and down streamed with at most
 /// 100 MB of additional memory, and an upload cut by the client leaves nothing. The memory measured is the managed heap
-/// of the test process, which hosts the Control Plane and its client.
+/// of the test process, which hosts the Control Plane and its client: the tests run alone (<see cref="MemoryTestGroup"/>).
 /// </summary>
-[Collection(ArtifactTestGroup.Name)]
+[Collection(MemoryTestGroup.Name)]
 public sealed class LargeArtifactTests(ForgeApiDatabaseFactory database)
 {
     private const long Size = 500L * 1000 * 1000;

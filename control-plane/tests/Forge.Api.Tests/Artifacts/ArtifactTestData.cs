@@ -15,6 +15,16 @@ public sealed class ArtifactTestGroup
     public const string Name = "Artifacts";
 }
 
+/// <summary>
+/// Collection of the tests that measure the memory of the test process: run alone, after every other test, so that
+/// the allocations of concurrent tests are not counted. Alone, it also keeps the store unchanged during each test.
+/// </summary>
+[CollectionDefinition(Name, DisableParallelization = true)]
+public sealed class MemoryTestGroup
+{
+    public const string Name = "Memory";
+}
+
 /// <summary>What the artifact store and the <c>artifacts</c> table hold, to check that a failed upload leaves nothing.</summary>
 internal sealed record StoredArtifacts(int Rows, string[] Files, string[] TemporaryFiles)
 {
