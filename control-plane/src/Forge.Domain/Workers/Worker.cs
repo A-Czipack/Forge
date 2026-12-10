@@ -94,6 +94,16 @@ public sealed class Worker
         LastHeartbeatAt = now;
     }
 
+    /// <summary>Records a heartbeat of the worker: its latest sign of life. Never moves <see cref="LastHeartbeatAt"/> back.</summary>
+    public void RecordHeartbeat(DateTimeOffset now)
+    {
+        Time.EnsureUtc(now, nameof(now));
+        if (now > LastHeartbeatAt)
+        {
+            LastHeartbeatAt = now;
+        }
+    }
+
     /// <summary>
     /// The worker announced that it stops: <see cref="WorkerStatus.Offline"/>. Its leases are not released:
     /// they expire. Deregistering an offline worker changes nothing.

@@ -104,6 +104,22 @@ public sealed class WorkerTests
     }
 
     [Fact]
+    public void A_heartbeat_is_the_latest_sign_of_life_and_never_moves_it_back()
+    {
+        var worker = Worker.Register("worker-1", [_csv], 1, "", null, _now);
+
+        worker.RecordHeartbeat(_now.AddSeconds(10));
+        Assert.Equal(_now.AddSeconds(10), worker.LastHeartbeatAt);
+        Assert.Equal(_now, worker.RegisteredAt);
+        Assert.Equal(WorkerStatus.Online, worker.Status);
+
+        worker.RecordHeartbeat(_now.AddSeconds(5));
+        Assert.Equal(_now.AddSeconds(10), worker.LastHeartbeatAt);
+
+        Assert.Throws<ArgumentException>(() => worker.RecordHeartbeat(_now.AddSeconds(20).ToOffset(TimeSpan.FromHours(1))));
+    }
+
+    [Fact]
     public void Registration_guards_its_arguments()
     {
         Assert.Throws<ArgumentException>(() => Worker.Register("", [_csv], 1, "", null, _now));

@@ -24,6 +24,12 @@ internal sealed class WorkerTestClient : IDisposable
     private static readonly Method<HeartbeatRequest, HeartbeatResponse> _heartbeat =
         Unary("Heartbeat", HeartbeatRequest.Parser, HeartbeatResponse.Parser);
 
+    private static readonly Method<CompleteJobRequest, CompleteJobResponse> _completeJob =
+        Unary("CompleteJob", CompleteJobRequest.Parser, CompleteJobResponse.Parser);
+
+    private static readonly Method<FailJobRequest, FailJobResponse> _failJob =
+        Unary("FailJob", FailJobRequest.Parser, FailJobResponse.Parser);
+
     private readonly GrpcChannel _channel;
     private readonly CallInvoker _invoker;
 
@@ -53,6 +59,18 @@ internal sealed class WorkerTestClient : IDisposable
     public Task<LeaseJobsResponse> LeaseJobsAsync(LeaseJobsRequest request, DateTime? deadline = null) => CallAsync(_leaseJobs, request, deadline);
 
     public Task<HeartbeatResponse> HeartbeatAsync(HeartbeatRequest request) => CallAsync(_heartbeat, request);
+
+    /// <summary>Calls <c>Heartbeat</c> for these leases of the worker.</summary>
+    public Task<HeartbeatResponse> HeartbeatAsync(string workerId, params string[] leaseIds)
+    {
+        var request = new HeartbeatRequest { WorkerId = workerId };
+        request.Leases.Add(leaseIds.Select(leaseId => new LeaseProgress { LeaseId = leaseId }));
+        return HeartbeatAsync(request);
+    }
+
+    public Task<CompleteJobResponse> CompleteJobAsync(CompleteJobRequest request) => CallAsync(_completeJob, request);
+
+    public Task<FailJobResponse> FailJobAsync(FailJobRequest request) => CallAsync(_failJob, request);
 
     public void Dispose() => _channel.Dispose();
 

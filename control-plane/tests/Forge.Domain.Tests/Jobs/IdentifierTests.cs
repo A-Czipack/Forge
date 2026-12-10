@@ -55,6 +55,30 @@ public sealed class IdentifierTests
         Assert.True(JobId.New(_now) < JobId.New(_now.AddMilliseconds(1)));
     }
 
+    [Fact]
+    public void A_lease_id_reads_back_from_its_text_form_in_any_case()
+    {
+        var leaseId = LeaseId.New(_now);
+
+        Assert.True(LeaseId.TryParse(leaseId.ToString(), out var parsed));
+        Assert.Equal(leaseId, parsed);
+        Assert.True(LeaseId.TryParse(leaseId.ToString().ToUpperInvariant(), out parsed));
+        Assert.Equal(leaseId, parsed);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("lease-1")]
+    [InlineData("00000000-0000-0000-0000-000000000000")]
+    [InlineData("0193b4d2a6e07c3e9f1a2b3c4d5e6f70")]
+    [InlineData("{0193b4d2-a6e0-7c3e-9f1a-2b3c4d5e6f70}")]
+    public void Any_other_text_is_not_a_lease_id(string? text)
+    {
+        Assert.False(LeaseId.TryParse(text, out var leaseId));
+        Assert.Equal(default, leaseId);
+    }
+
     private static long UnixMillisecondsOf(Guid uuidV7)
     {
         // The first 48 bits of a UUIDv7 (big-endian) are the Unix timestamp in milliseconds.

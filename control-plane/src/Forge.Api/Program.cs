@@ -64,6 +64,9 @@ builder.Services.AddScoped<RegisterWorker>();
 builder.Services.AddScoped<DeregisterWorker>();
 builder.Services.AddScoped<ListWorkers>();
 builder.Services.AddScoped<LeaseJobs>();
+builder.Services.AddScoped<Heartbeat>();
+builder.Services.AddScoped<CompleteJob>();
+builder.Services.AddScoped<FailJob>();
 
 builder.Services.AddProblemDetails();
 builder.Services.ConfigureHttpJsonOptions(options =>

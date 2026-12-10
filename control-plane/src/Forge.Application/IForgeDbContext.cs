@@ -2,6 +2,7 @@ using Forge.Domain.Artifacts;
 using Forge.Domain.Jobs;
 using Forge.Domain.Workers;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.ChangeTracking;
 
 namespace Forge.Application;
 
@@ -22,6 +23,9 @@ public interface IForgeDbContext
 
     /// <summary>Registered workers, Offline ones included (F009). No concurrency check: the latest save wins.</summary>
     DbSet<Worker> Workers { get; }
+
+    /// <summary>Entities tracked by the context: cleared to try a use case again from a fresh read after a concurrency conflict.</summary>
+    ChangeTracker ChangeTracker { get; }
 
     /// <summary>Commits the changes of the tracked aggregates in one transaction.</summary>
     Task<int> SaveChangesAsync(CancellationToken cancellationToken = default);
