@@ -79,7 +79,7 @@ dotnet tool restore   # dotnet-ef, puis : dotnet ef migrations add <Nom> --proje
 
 ## 6. Execution Plane (Rust)
 
-- Rust stable, édition 2024. `tokio`, `tonic`/`prost`, `serde`, `tracing`, `thiserror` (bibliothèques) / `anyhow` (binaires).
+- Rust stable, édition 2024. `tokio`, `tonic`/`prost`, `reqwest` (artefacts), `serde`, `tracing`, `thiserror` (bibliothèques) / `anyhow` (binaires).
 - Pas de `unwrap()`/`expect()` hors tests et initialisation explicitement justifiée.
 - Un worker spécialisé = un binaire qui enregistre un ou plusieurs `JobHandler` auprès de `forge-worker-sdk`. La logique de bail, heartbeat, annulation et arrêt gracieux vit **uniquement** dans le SDK.
 - Les traitements de données volumineuses sont en flux (streaming), jamais chargés entièrement en mémoire.

@@ -41,7 +41,7 @@ La dernière commande compare à `main` : elle échoue tant que `main` ne contie
 
 ## Test d'interopérabilité .NET ↔ Rust
 
-Le test `execution-plane/crates/forge-proto/tests/interop.rs` appelle `RegisterWorker` et `DeregisterWorker` (F009) sur un `Forge.Api` démarré, en TLS, et vérifie la réponse comme un statut d'erreur (`INVALID_ARGUMENT`) ([ADR-0013](../docs/adr/0013-tls-sur-tous-les-endpoints-control-plane.md)). Il est ignoré par défaut ; la CI le lance dans le workflow `interop`. En local :
+Le test `execution-plane/crates/forge-proto/tests/interop.rs` appelle `RegisterWorker` et `DeregisterWorker` (F009) sur un `Forge.Api` démarré, en TLS, et vérifie la réponse comme un statut d'erreur (`INVALID_ARGUMENT`) ([ADR-0013](../docs/adr/0013-tls-sur-tous-les-endpoints-control-plane.md)). Le test `execution-plane/crates/forge-worker-sdk/tests/interop.rs` fait tourner le SDK (F012) contre ce même `Forge.Api` : artefact téléversé puis relu, job soumis par l'API REST et exécuté jusqu'à `Succeeded`, échec `FATAL` jusqu'à `Failed`, worker `Offline` après l'arrêt. Ils sont ignorés par défaut ; la CI les lance dans le workflow `interop`. En local :
 
 1. Exporter le certificat de développement ASP.NET Core en PEM (il est créé par `dotnet dev-certs https` s'il n'existe pas) :
 
@@ -58,5 +58,5 @@ Le test `execution-plane/crates/forge-proto/tests/interop.rs` appelle `RegisterW
 3. Lancer le test :
 
    ```powershell
-   $env:FORGE_CONTROL_PLANE_URL = "https://localhost:7080"; $env:FORGE_CONTROL_PLANE_CA_CERT = "$env:TEMP\forge-dev.pem"; cargo test --manifest-path execution-plane/Cargo.toml -p forge-proto --test interop -- --ignored
+   $env:FORGE_CONTROL_PLANE_URL = "https://localhost:7080"; $env:FORGE_CONTROL_PLANE_CA_CERT = "$env:TEMP\forge-dev.pem"; cargo test --manifest-path execution-plane/Cargo.toml -p forge-proto -p forge-worker-sdk --test interop -- --ignored
    ```

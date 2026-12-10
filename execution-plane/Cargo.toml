@@ -10,6 +10,23 @@ publish = false
 
 [workspace.dependencies]
 anyhow = "1"
+async-trait = "0.1"
+axum = { version = "0.8", default-features = false, features = ["http2", "tokio"] }
+bytes = "1"
+fastrand = "2"
+forge-proto = { path = "crates/forge-proto" }
+futures-util = { version = "0.3", default-features = false }
+gethostname = "1"
+rcgen = "0.14"
+# HTTP client of the artifact API. TLS comes from a rustls configuration built by the SDK
+# (ring provider, like tonic), hence no provider here.
+reqwest = { version = "0.13", default-features = false, features = ["http2", "stream", "rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls-native-certs = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio-util = { version = "0.7", features = ["io"] }
 prost = "0.14"
 prost-types = "0.14"
 protox = "0.10"
