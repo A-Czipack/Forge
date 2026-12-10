@@ -98,6 +98,13 @@ message FailJobResponse {}
 - Règles, toutes signalées ensemble en `INVALID_ARGUMENT` (détail `champ: message; …`) : `worker_id` de 1 à 128 caractères ASCII imprimables, pas uniquement des espaces ; au moins un `job_types`, chacun au format `domaine.action[.vN]` (doublons fusionnés, ordre de déclaration conservé) ; `max_concurrency` ≥ 1 ; `labels` aux bornes des labels de job (≤ 20, clé de 1 à 63 caractères, valeur ≤ 256). `version` est libre, vide permise.
 - `DeregisterWorker` passe le worker `Offline` sans libérer ses baux : ils expirent (F016). Le rejouer réussit ; un `worker_id` jamais enregistré ⇒ `NOT_FOUND`, un `worker_id` invalide ⇒ `INVALID_ARGUMENT`.
 
+### 2.2 Prise de bail (F010)
+
+- `LeaseJobs` attribue au worker au plus `max_jobs` jobs `Queued` de ses types déclarés, plafonné sans erreur à son `max_concurrency`, du plus prioritaire au plus anciennement disponible. Chaque job reçu est `Running` sous un nouveau bail : `lease_id` (UUIDv7, jeton de fencing), `attempt` (rang de la tentative, à partir de 1), `lease_expires_at` (début de la tentative + `lease_duration`), `deadline` (début de la tentative + timeout du job ; absent si le job n'a pas de timeout), `payload` (l'objet JSON soumis ; les nombres d'un `Struct` sont des doubles, un entier au-delà de 2⁵³ perd sa précision) ; `trace_context` reste vide jusqu'à F024.
+- Sans job disponible, l'appel attend jusqu'à `wait_timeout`, plafonné à 20 s, puis renvoie une liste vide ; `wait_timeout` absent ou nul : réponse immédiate. Un job soumis pendant l'attente est remis en moins de 500 ms.
+- Erreurs : `worker_id` jamais enregistré ou worker `Offline` (désenregistré) ⇒ `NOT_FOUND` (se réenregistrer) ; `worker_id` invalide, `max_jobs = 0`, `wait_timeout` négatif ou mal formé ⇒ `INVALID_ARGUMENT` (toutes les règles ensemble, comme `RegisterWorker`).
+- Un appel annulé (deadline) se termine aussitôt côté serveur ; il est sans effet s'il n'avait encore pris aucun job, sinon les jobs pris expirent avec leur bail (F016). Garder une deadline d'appel supérieure à `wait_timeout`.
+
 ## 3. Codes d'erreur
 
 | Situation | Code gRPC | Réaction du worker |

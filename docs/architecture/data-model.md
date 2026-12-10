@@ -80,31 +80,22 @@ erDiagram
 | `job_attempts (worker_id)` | `ix_job_attempts_worker_id` | Clé étrangère vers `workers`. |
 | `artifacts (produced_by_job_id)` | `ix_artifacts_produced_by_job_id` | Clé étrangère vers `jobs`. |
 
-## 3. Requête de prise de bail (principe)
+## 3. Requête de prise de bail (F010)
+
+`PostgresJobQueue` (implémentation de `IJobQueue`), en une transaction :
 
 ```sql
-WITH picked AS (
-  SELECT id
-  FROM jobs
-  WHERE status = 'Queued'
-    AND job_type = ANY(@job_types)
-    AND available_at <= now()
-  ORDER BY priority DESC, available_at
-  LIMIT @max_jobs
-  FOR UPDATE SKIP LOCKED
-)
-UPDATE jobs j
-SET status = 'Running',
-    attempt_count = j.attempt_count + 1,
-    current_lease_id = gen_random_uuid(),
-    lease_expires_at = now() + @lease_duration,
-    started_at = COALESCE(j.started_at, now()),
-    row_version = j.row_version + 1
-FROM picked
-WHERE j.id = picked.id
-RETURNING j.*;
--- puis INSERT INTO job_attempts … dans la même transaction
+SELECT id
+FROM jobs
+WHERE status = 'Queued'
+  AND job_type = ANY(@job_types)     -- capacités du worker
+  AND available_at <= @now           -- instant de l'horloge injectée (IClock), à la microseconde
+ORDER BY priority DESC, available_at, id
+LIMIT @max_jobs
+FOR UPDATE SKIP LOCKED;              -- servie par ix_jobs_queued
 ```
+
+puis chargement EF Core des jobs verrouillés (avec leurs tentatives), `Job.Lease(worker_id, @now, lease_duration)` du domaine sur chacun (`lease_id` UUIDv7, tentative `Running`, `attempt_count`, `started_at`, `lease_expires_at`), `SaveChanges` (mise à jour de `jobs` et `row_version`, insertion dans `job_attempts`) et commit. Les lignes verrouillées par une prise de bail concurrente sont sautées : un job n'est attribué qu'à un seul worker. La transition passe ainsi par le domaine, et non par un `UPDATE` SQL qui la dupliquerait (décision du 2026-12-10, F010).
 
 ## 4. Notes
 

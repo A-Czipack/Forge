@@ -89,7 +89,7 @@ Content-Type: application/json
 
 ### 3.2 Service gRPC workers
 
-Défini dans `contracts/proto/forge/v1/worker.proto` ; voir [worker-protocol.md](worker-protocol.md). Implémenté par `WorkerGrpcService` : `RegisterWorker` et `DeregisterWorker` depuis F009 (cas d'usage du même nom), les autres RPC répondent `UNIMPLEMENTED` jusqu'à F010 et F011.
+Défini dans `contracts/proto/forge/v1/worker.proto` ; voir [worker-protocol.md](worker-protocol.md). Implémenté par `WorkerGrpcService` : `RegisterWorker` et `DeregisterWorker` depuis F009, `LeaseJobs` depuis F010 (cas d'usage du même nom), les autres RPC répondent `UNIMPLEMENTED` jusqu'à F011.
 
 - Durées renvoyées à l'enregistrement : section `Workers`, `LeaseDuration` (défaut 30 s) et `HeartbeatInterval` (défaut 10 s), au format `hh:mm:ss` ; le démarrage échoue si une durée n'est pas positive ou si le heartbeat n'est pas plus court que le bail.
 - Enregistrements concurrents d'un même `worker_id` inconnu : la clé primaire n'en laisse passer qu'une insertion, les autres sont rejouées en réenregistrement. Pas de concurrence optimiste sur `workers` : le dernier enregistrement gagne.
@@ -103,9 +103,14 @@ Défini dans `contracts/proto/forge/v1/worker.proto` ; voir [worker-protocol.md]
 
 ## 5. Attribution des jobs
 
-- Les workers appellent `LeaseJobs` en **long polling** (attente max 20 s).
-- La requête de prise de bail sélectionne les jobs `Queued`, `available_at <= now()`, d'un type déclaré par le worker, triés par `priority DESC, available_at ASC`, avec `FOR UPDATE SKIP LOCKED` puis les passe en `Running` dans la même transaction.
-- Pour éviter le polling de la base, chaque insertion émet `NOTIFY forge_jobs, '<job_type>'` (émis par `ForgeDbContext` dans la transaction de l'insertion, donc délivré après le commit, depuis F006) ; les requêtes `LeaseJobs` en attente sur cette instance sont réveillées. Un re-scan périodique (1 s) couvre les notifications perdues et les jobs différés.
+Cas d'usage `LeaseJobs` (F010), derrière le port `IJobQueue` (`Forge.Application/Jobs`) implémenté par `PostgresJobQueue` et `JobNotificationListener` (`Forge.Infrastructure/Persistence`) :
+
+- Les workers appellent `LeaseJobs` en **long polling** (attente max 20 s, `LeaseJobs.MaxWaitTimeout`).
+- La requête de prise de bail sélectionne les jobs `Queued`, `available_at <=` maintenant, d'un type déclaré par le worker, triés par `priority DESC, available_at ASC`, avec `FOR UPDATE SKIP LOCKED`, puis les passe en `Running` par le domaine (`Job.Lease`) dans la même transaction ([data-model.md §3](data-model.md#3-requête-de-prise-de-bail-f010)). Au plus `min(max_jobs, max_concurrency du worker)` jobs.
+- Pour éviter le polling de la base, chaque insertion émet `NOTIFY forge_jobs, '<job_type>'` (émis par `ForgeDbContext` dans la transaction de l'insertion, donc délivré après le commit, depuis F006).
+- **Une seule connexion d'écoute par instance** : `JobNotificationListener` (singleton) tient une connexion dédiée hors pool (`Pooling=false`, `application_name = forge-job-listener`, keepalive 15 s), ouverte au premier appel en attente, et réveille en mémoire les appels en attente sur le type notifié. Une connexion du pool ne convient pas : rendue au pool, elle garderait son `LISTEN` et mettrait les notifications en tampon pour son prochain utilisateur. Connexion perdue : nouvelle tentative après 1 s, délai doublé jusqu'à 30 s ; à la reconnexion, tous les appels en attente sont réveillés (des notifications ont pu être perdues).
+- Un appel en attente ne retient **aucune connexion PostgreSQL** : il s'abonne avant de chercher des jobs (aucune notification n'est manquée entre la recherche et l'attente), puis alterne recherche et attente du signal, au plus 1 s (`LeaseJobs.RescanInterval`) : ce re-scan couvre les notifications perdues et les jobs différés. L'annulation de l'appel (deadline gRPC, coupure) met fin à l'attente aussitôt.
+- Des jobs pris juste avant l'annulation d'un appel restent `Running` sans worker : ils sont repris à l'expiration du bail (F016).
 
 ## 6. Tâches de fond
 
