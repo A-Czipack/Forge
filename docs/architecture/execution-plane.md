@@ -58,7 +58,7 @@ async fn main() -> anyhow::Result<()> {
 }
 ```
 
-Client d'artefacts (`ctx.artifacts()`, en flux HTTP sur `/api/v1/artifacts`, même URL et mêmes certificats que le gRPC) : `open_read("artifact://{id}")` renvoie un `AsyncRead` ; `create(content_type, file_name)` renvoie un `AsyncWrite` dont `finish()` rend l'`Artifact` créé (`id`, `uri`, `size_bytes`, `sha256`, `content_type`). Un écrivain abandonné sans `finish()` coupe le téléversement : aucun artefact n'est créé. `ArtifactError::is_retryable()` distingue l'artefact introuvable ou la requête refusée (définitifs) des pannes réseau, `5xx`, `408` et `429` (transitoires).
+Client d'artefacts (`ctx.artifacts()`, en flux HTTP sur `/api/v1/artifacts`, même URL et mêmes certificats que le gRPC) : `open_read("artifact://{id}")` renvoie un `AsyncRead` ; `create(content_type, file_name)` renvoie un `AsyncWrite` dont `finish()` rend l'`Artifact` créé (`id`, `uri`, `size_bytes`, `sha256`, `content_type`). Le client d'un `JobContext` envoie l'en-tête `X-Forge-Job-Id` avec chaque artefact qu'il crée (sorties du handler, `result.json`) : le Control Plane le relie au job (`artifacts.produced_by_job_id`, F013). Un écrivain abandonné sans `finish()` coupe le téléversement : aucun artefact n'est créé. `ArtifactError::is_retryable()` distingue l'artefact introuvable ou la requête refusée (définitifs) des pannes réseau, `5xx`, `408` et `429` (transitoires).
 
 ## 4. Boucle d'exécution du SDK
 
@@ -92,7 +92,7 @@ Règles du SDK :
 
 ## 5. Worker CSV (`csv.transform`)
 
-Traite un fichier CSV en flux (crate `csv`), sans le charger en mémoire.
+Traite un fichier CSV en flux (crate `csv`), sans le charger en mémoire : l'artefact d'entrée est lu enregistrement par enregistrement et la sortie téléversée au fur et à mesure dans un nouvel artefact. Le parseur étant synchrone, la transformation tourne dans `spawn_blocking`, les artefacts lui étant passés par `SyncIoBridge` ; elle vérifie le jeton d'annulation toutes les 1 024 lignes. Mémoire mesurée : ~23 Mo de pic résident pour un fichier de 1 Go (test `memory`).
 
 Payload :
 
@@ -115,7 +115,33 @@ Résultat :
 { "output": "artifact://01a2603b-5c1e-7a40-9d2f-3b8e0c6f1a27", "rowsIn": 120000, "rowsOut": 18342 }
 ```
 
-Les opérations exactes du MVP sont fixées dans la fiche [F013](../features/F013-worker-csv-transform.md).
+Format d'entrée : `delimiter` (un caractère ASCII autre que `"`, CR et LF ; `,` par défaut), `hasHeader` (`true` par défaut), `encoding` (`utf-8` seulement). Guillemets RFC 4180 (`""` dans un champ entre guillemets) ; fins de ligne CRLF ou LF (CR seul est lu, mais les numéros de ligne des erreurs ne comptent que les LF) ; BOM UTF-8 ignoré. Sans en-tête, les colonnes s'appellent `column1`, `column2`… (nombre de champs de la première ligne). Toutes les lignes doivent avoir le nombre de champs de la première.
+
+Opérations, appliquées dans l'ordre, chacune sur les colonnes laissées par les précédentes (une colonne renommée ne répond plus à son ancien nom, une colonne retirée par `select` n'existe plus) ; les filtres se cumulent (et) :
+
+| `op` | Paramètres | Effet |
+|---|---|---|
+| `select` | `columns` : liste non vide, sans doublon | Garde et ordonne ces colonnes. |
+| `rename` | `from`, `to` | Renomme une colonne ; `to` ne doit pas être le nom d'une autre colonne. |
+| `filter` | `column` + exactement un de `equals`, `notEquals`, `contains` (texte), `isEmpty` (booléen) | Garde les lignes satisfaisant la condition (comparaison textuelle exacte, sensible à la casse). |
+
+Sortie : artefact `text/csv; charset=utf-8` nommé `output.csv`, toujours avec en-tête, délimiteur `output.delimiter` (celui de l'entrée par défaut), guillemets seulement si nécessaire, fins de ligne CRLF. Les valeurs des champs (délimiteurs, guillemets, sauts de ligne compris) sont préservées à l'identique. Une entrée vide donne une sortie vide. `rowsIn` / `rowsOut` comptent les lignes de données, en-tête exclu.
+
+Erreurs (code de `FailJob`) :
+
+| Code | Type | Cas |
+|---|---|---|
+| `invalid_payload` | `Fatal` | Payload mal formé ou champ inconnu, délimiteur ou encodage refusé, `input` qui n'est pas `artifact://{id}`. |
+| `unknown_operation` | `Fatal` | `op` autre que `select`, `rename`, `filter`. |
+| `unknown_column` | `Fatal` | Colonne absente à l'étape de l'opération (le message liste les colonnes disponibles). |
+| `duplicate_column` | `Fatal` | Nom en double dans l'en-tête, ou `rename` vers un nom existant. |
+| `malformed_csv` | `Fatal` | Ligne au nombre de champs différent ; numéro de ligne (physique, à partir de 1) dans le message. |
+| `invalid_encoding` | `Fatal` | UTF-8 invalide ; numéro de ligne dans le message. |
+| `input_not_found` | `Fatal` | Artefact d'entrée inconnu (`404`). |
+| `input_read_failed` / `output_write_failed` | `Retryable` (`Fatal` si le Control Plane refuse la requête : `4xx` hors `408`/`429`) | Lecture de l'entrée ou téléversement de la sortie en échec. |
+| `cancelled` | `Retryable` | Tentative annulée (bail perdu, arrêt) ; son résultat est de toute façon abandonné par le SDK. |
+
+Idempotence : chaque tentative crée son propre artefact de sortie, l'entrée n'est jamais modifiée ; une tentative rejouée produit un nouvel artefact identique, et seul celui de la tentative gagnante est référencé par le résultat. En cas d'échec, le téléversement est interrompu : aucun artefact n'est créé. Les sorties des tentatives perdues restent orphelines jusqu'à leur purge (F029).
 
 ## 6. Configuration
 

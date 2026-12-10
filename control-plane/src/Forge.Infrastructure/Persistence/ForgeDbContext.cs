@@ -297,18 +297,17 @@ public sealed class ForgeDbContext(DbContextOptions<ForgeDbContext> options) : D
         artifact.Property(a => a.Sha256);
         artifact.Property(a => a.ContentType);
         artifact.Property(a => a.FileName);
+        artifact.Property(a => a.ProducedByJobId);
         artifact.Property(a => a.CreatedAt);
         artifact.Ignore(a => a.Uri);
 
-        // Job that produced the artifact: not carried by the domain yet, always null until the CSV worker (F013).
-        // An artifact outlives the purge of its job (F029).
-        artifact.Property<JobId?>("ProducedByJobId");
+        // An artifact outlives the purge of the job that produced it (F029).
         artifact.HasOne<Job>()
             .WithMany()
-            .HasForeignKey("ProducedByJobId")
+            .HasForeignKey(a => a.ProducedByJobId)
             .HasConstraintName("fk_artifacts_jobs_produced_by_job_id")
             .OnDelete(DeleteBehavior.SetNull);
-        artifact.HasIndex("ProducedByJobId").HasDatabaseName("ix_artifacts_produced_by_job_id");
+        artifact.HasIndex(a => a.ProducedByJobId).HasDatabaseName("ix_artifacts_produced_by_job_id");
     }
 
     private static string InList(string column, IEnumerable<string> values) =>

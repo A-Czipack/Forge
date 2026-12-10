@@ -13,6 +13,8 @@ public static class ArtifactEndpoints
 {
     public const string FileNameHeader = UploadArtifact.Fields.FileName;
 
+    public const string JobIdHeader = UploadArtifact.Fields.JobId;
+
     public static IEndpointRouteBuilder MapArtifactEndpoints(this IEndpointRouteBuilder endpoints)
     {
         var artifacts = endpoints.MapGroup("/api/v1/artifacts").WithTags("Artifacts");
@@ -46,6 +48,9 @@ public static class ArtifactEndpoints
         [FromHeader(Name = FileNameHeader)]
         [Description("File name of the content, given back by the download: 1 to 255 characters, without path separator. An empty value counts as absent.")]
         string? fileName,
+        [FromHeader(Name = JobIdHeader)]
+        [Description("Id of the job whose attempt produces the artifact, recorded with it; sent by the workers. 400 when no job has this id. An empty value counts as absent.")]
+        string? jobId,
         [FromServices] UploadArtifact uploadArtifact,
         CancellationToken cancellationToken)
     {
@@ -55,7 +60,7 @@ public static class ArtifactEndpoints
             bodySize.MaxRequestBodySize = null;
         }
 
-        var command = new UploadArtifactCommand(request.Body, request.ContentType, fileName, request.ContentLength);
+        var command = new UploadArtifactCommand(request.Body, request.ContentType, fileName, request.ContentLength, jobId);
         switch (await uploadArtifact.ExecuteAsync(command, cancellationToken))
         {
             case ArtifactUploaded uploaded:

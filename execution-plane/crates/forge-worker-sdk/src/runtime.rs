@@ -562,7 +562,7 @@ impl Worker {
             attempt: job.attempt,
             lease_id: job.lease_id.clone(),
             cancellation: cancellation.clone(),
-            artifacts: self.artifacts.clone(),
+            artifacts: self.artifacts.for_job(&job.job_id),
         };
         let mut task =
             tokio::spawn(async move { handler.handle(ctx, payload).await }.in_current_span());
@@ -607,7 +607,7 @@ impl Worker {
     ) {
         let outcome = match outcome {
             Ok(value) => tokio::select! {
-                result = self.prepare_result(value) => result,
+                result = self.prepare_result(&job.job_id, value) => result,
                 () = cancellation.cancelled() => {
                     let reason = self.stop_reason(&job.lease_id);
                     warn!(reason = reason.as_str(), "outcome dropped");
@@ -712,7 +712,7 @@ impl Worker {
     /// The result to send to the Control Plane: a JSON object (`null` counts as `{}`), inline
     /// up to 1 MiB, otherwise uploaded as an artifact and replaced by
     /// `{ "resultArtifact": "artifact://…" }` (F012 decision).
-    async fn prepare_result(&self, value: Value) -> Result<Struct, JobError> {
+    async fn prepare_result(&self, job_id: &str, value: Value) -> Result<Struct, JobError> {
         let object = match value {
             Value::Null => Map::new(),
             Value::Object(object) => object,
@@ -740,6 +740,7 @@ impl Worker {
         );
         let artifact = self
             .artifacts
+            .for_job(job_id)
             .upload("application/json", Some("result.json"), &json)
             .await
             .map_err(|error| {

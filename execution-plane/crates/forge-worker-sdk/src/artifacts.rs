@@ -24,6 +24,8 @@ use crate::connect;
 pub const ARTIFACT_URI_SCHEME: &str = "artifact://";
 /// Header carrying the file name of an upload.
 const FILE_NAME_HEADER: &str = "X-Forge-Filename";
+/// Header carrying the job that produces an upload, recorded with the artifact.
+const JOB_ID_HEADER: &str = "X-Forge-Job-Id";
 /// Size of the chunks sent while uploading.
 const CHUNK_SIZE: usize = 64 * 1024;
 /// Chunks waiting to be sent: bounds the memory of an upload.
@@ -50,10 +52,14 @@ pub struct Artifact {
 }
 
 /// Reads and writes artifacts as streams.
+///
+/// The client of a [`JobContext`](crate::JobContext) records the job with every artifact it
+/// creates (`X-Forge-Job-Id`).
 #[derive(Clone, Debug)]
 pub struct ArtifactClient {
     http: reqwest::Client,
     endpoint: String,
+    job_id: Option<String>,
 }
 
 impl ArtifactClient {
@@ -62,7 +68,16 @@ impl ArtifactClient {
         Ok(Self {
             http: connect::http_client(config)?,
             endpoint: format!("{}/api/v1/artifacts", config.control_plane_url()),
+            job_id: None,
         })
+    }
+
+    /// The same client, recording `job_id` as the job producing the artifacts it creates.
+    pub(crate) fn for_job(&self, job_id: &str) -> Self {
+        Self {
+            job_id: Some(job_id.to_owned()),
+            ..self.clone()
+        }
     }
 
     /// Opens the artifact `uri` (`artifact://{id}`) for reading, as a stream.
@@ -107,6 +122,9 @@ impl ArtifactClient {
             .body(reqwest::Body::wrap_stream(body));
         if let Some(file_name) = file_name {
             request = request.header(FILE_NAME_HEADER, file_name);
+        }
+        if let Some(job_id) = &self.job_id {
+            request = request.header(JOB_ID_HEADER, job_id);
         }
         let upload = tokio::spawn(async move {
             let response = request.send().await.map_err(ArtifactError::Transport)?;

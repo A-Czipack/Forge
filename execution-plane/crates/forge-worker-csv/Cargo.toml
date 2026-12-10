@@ -8,12 +8,24 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-tokio.workspace = true
+csv.workspace = true
+forge-worker-sdk.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt"] }
+tokio-util = { workspace = true, features = ["io-util"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["sync", "time"] }
+axum.workspace = true
+bytes.workspace = true
+futures-util.workspace = true
+memory-stats.workspace = true
+rcgen.workspace = true
+tokio = { workspace = true, features = ["net", "time"] }
+tonic = { workspace = true, features = ["server", "router", "tls-ring"] }
 
 [lints]
 workspace = true
