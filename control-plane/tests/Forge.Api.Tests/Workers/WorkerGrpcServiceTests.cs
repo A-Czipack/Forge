@@ -257,7 +257,7 @@ public sealed class WorkerGrpcServiceTests(ForgeApiDatabaseFactory factory) : ID
     public async Task The_rpcs_of_the_next_features_are_not_implemented_yet()
     {
         var exception = await Assert.ThrowsAsync<RpcException>(() =>
-            _client.LeaseJobsAsync(new LeaseJobsRequest { WorkerId = NewWorkerId(), MaxJobs = 1 }));
+            _client.HeartbeatAsync(new HeartbeatRequest { WorkerId = NewWorkerId() }));
 
         Assert.Equal(StatusCode.Unimplemented, exception.StatusCode);
     }

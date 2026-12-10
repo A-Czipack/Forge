@@ -21,14 +21,26 @@ internal sealed class WorkerTestClient : IDisposable
     private static readonly Method<LeaseJobsRequest, LeaseJobsResponse> _leaseJobs =
         Unary("LeaseJobs", LeaseJobsRequest.Parser, LeaseJobsResponse.Parser);
 
+    private static readonly Method<HeartbeatRequest, HeartbeatResponse> _heartbeat =
+        Unary("Heartbeat", HeartbeatRequest.Parser, HeartbeatResponse.Parser);
+
     private readonly GrpcChannel _channel;
     private readonly CallInvoker _invoker;
 
     public WorkerTestClient(WebApplicationFactory<Program> factory)
+        : this(GrpcChannel.ForAddress(factory.Server.BaseAddress, new GrpcChannelOptions { HttpHandler = factory.Server.CreateHandler() }))
     {
-        _channel = GrpcChannel.ForAddress(
-            factory.Server.BaseAddress,
-            new GrpcChannelOptions { HttpHandler = factory.Server.CreateHandler() });
+    }
+
+    /// <summary>A client of a real server (<see cref="KestrelForgeApiFactory"/> on HTTP/2), through sockets.</summary>
+    public WorkerTestClient(Uri address)
+        : this(GrpcChannel.ForAddress(address))
+    {
+    }
+
+    private WorkerTestClient(GrpcChannel channel)
+    {
+        _channel = channel;
         _invoker = _channel.CreateCallInvoker();
     }
 
@@ -37,14 +49,21 @@ internal sealed class WorkerTestClient : IDisposable
     public Task<DeregisterWorkerResponse> DeregisterWorkerAsync(string workerId) =>
         CallAsync(_deregisterWorker, new DeregisterWorkerRequest { WorkerId = workerId });
 
-    public Task<LeaseJobsResponse> LeaseJobsAsync(LeaseJobsRequest request) => CallAsync(_leaseJobs, request);
+    /// <summary>Calls <c>LeaseJobs</c>; with a <paramref name="deadline"/> (UTC), the call is cancelled by the client once it passes.</summary>
+    public Task<LeaseJobsResponse> LeaseJobsAsync(LeaseJobsRequest request, DateTime? deadline = null) => CallAsync(_leaseJobs, request, deadline);
+
+    public Task<HeartbeatResponse> HeartbeatAsync(HeartbeatRequest request) => CallAsync(_heartbeat, request);
 
     public void Dispose() => _channel.Dispose();
 
-    private async Task<TResponse> CallAsync<TRequest, TResponse>(Method<TRequest, TResponse> method, TRequest request)
+    private async Task<TResponse> CallAsync<TRequest, TResponse>(Method<TRequest, TResponse> method, TRequest request, DateTime? deadline = null)
         where TRequest : class
         where TResponse : class =>
-        await _invoker.AsyncUnaryCall(method, host: null, new CallOptions(cancellationToken: TestContext.Current.CancellationToken), request);
+        await _invoker.AsyncUnaryCall(
+            method,
+            host: null,
+            new CallOptions(deadline: deadline, cancellationToken: TestContext.Current.CancellationToken),
+            request);
 
     private static Method<TRequest, TResponse> Unary<TRequest, TResponse>(string name, MessageParser<TRequest> request, MessageParser<TResponse> response)
         where TRequest : IMessage<TRequest>

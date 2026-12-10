@@ -63,6 +63,7 @@ builder.Services.AddScoped<DownloadArtifact>();
 builder.Services.AddScoped<RegisterWorker>();
 builder.Services.AddScoped<DeregisterWorker>();
 builder.Services.AddScoped<ListWorkers>();
+builder.Services.AddScoped<LeaseJobs>();
 
 builder.Services.AddProblemDetails();
 builder.Services.ConfigureHttpJsonOptions(options =>

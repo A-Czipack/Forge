@@ -9,15 +9,20 @@ namespace Forge.Api.Tests;
 /// <summary>
 /// Hosts Forge.Api on a real Kestrel server (loopback, plain HTTP, free port) on the database and artifact directory
 /// of <see cref="ForgeApiDatabaseFactory"/>; its clients go through sockets. For the tests whose result depends on the
-/// real transport: memory of a streamed body (the in-memory test server buffers request bodies), connections cut by the client.
+/// real transport: memory of a streamed body (the in-memory test server buffers request bodies), connections cut by the client,
+/// gRPC deadlines (the in-memory test server turns the stream reset at the deadline into an error of the call).
 /// </summary>
 public sealed class KestrelForgeApiFactory : WebApplicationFactory<Program>
 {
     private readonly ForgeApiDatabaseFactory _database;
+    private readonly string _protocols;
 
-    public KestrelForgeApiFactory(ForgeApiDatabaseFactory database)
+    /// <param name="database">Database and artifact directory to use.</param>
+    /// <param name="protocols">Kestrel protocols: <c>Http1</c>, or <c>Http2</c> for gRPC (plain HTTP/2, without TLS).</param>
+    public KestrelForgeApiFactory(ForgeApiDatabaseFactory database, string protocols = "Http1")
     {
         _database = database;
+        _protocols = protocols;
         UseKestrel();
         StartServer();
         var server = Services.GetRequiredService<IServer>();
@@ -37,7 +42,7 @@ public sealed class KestrelForgeApiFactory : WebApplicationFactory<Program>
         builder.UseSetting("ConnectionStrings:Forge", _database.ConnectionString);
         builder.UseSetting("Artifacts:RootPath", _database.ArtifactsRoot);
         builder.UseSetting("Kestrel:Endpoints:Https:Url", "http://127.0.0.1:0");
-        builder.UseSetting("Kestrel:Endpoints:Https:Protocols", "Http1");
+        builder.UseSetting("Kestrel:Endpoints:Https:Protocols", _protocols);
         builder.UseSetting("Logging:LogLevel:Default", "Warning");
     }
 }
