@@ -22,6 +22,7 @@ public sealed class Job
         JobType type,
         JsonElement payload,
         int maxAttempts,
+        TimeSpan? timeout,
         string clientId,
         string? idempotencyKey,
         DateTimeOffset createdAt)
@@ -30,6 +31,7 @@ public sealed class Job
         Type = type;
         Payload = payload;
         MaxAttempts = maxAttempts;
+        Timeout = timeout;
         ClientId = clientId;
         IdempotencyKey = idempotencyKey;
         Status = JobStatus.Queued;
@@ -46,6 +48,12 @@ public sealed class Job
 
     /// <summary>Maximum number of attempts, at least 1.</summary>
     public int MaxAttempts { get; }
+
+    /// <summary>Maximum duration of an attempt, if the client set one (enforced by F020).</summary>
+    public TimeSpan? Timeout { get; }
+
+    /// <summary>Free key/value pairs set by the client to classify the job; null when it gave none.</summary>
+    public IReadOnlyDictionary<string, string>? Labels { get; private init; }
 
     /// <summary>Client application that submitted the job.</summary>
     public string ClientId { get; }
@@ -91,20 +99,31 @@ public sealed class Job
     private Attempt? CurrentAttempt => _attempts.MaxBy(attempt => attempt.Number);
 
     /// <summary>Creates a job accepted for execution, in the <see cref="JobStatus.Queued"/> status.</summary>
+    /// <remarks>Empty <paramref name="labels"/> are stored as none (null).</remarks>
     public static Job Submit(
         JobType type,
         JsonElement payload,
         int maxAttempts,
+        TimeSpan? timeout,
+        IReadOnlyDictionary<string, string>? labels,
         string clientId,
         string? idempotencyKey,
         DateTimeOffset now)
     {
         ArgumentNullException.ThrowIfNull(type);
         ArgumentOutOfRangeException.ThrowIfLessThan(maxAttempts, 1);
+        if (timeout is { } duration)
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(duration, TimeSpan.Zero, nameof(timeout));
+        }
+
         ArgumentException.ThrowIfNullOrWhiteSpace(clientId);
         EnsureIdempotencyKey(idempotencyKey);
         Time.EnsureUtc(now, nameof(now));
-        return new Job(JobId.New(now), type, EnsureObject(payload, nameof(payload)), maxAttempts, clientId, idempotencyKey, now);
+        return new Job(JobId.New(now), type, EnsureObject(payload, nameof(payload)), maxAttempts, timeout, clientId, idempotencyKey, now)
+        {
+            Labels = CopyLabels(labels),
+        };
     }
 
     /// <summary>Queued → Running: grants a new lease to a worker and starts a new attempt.</summary>
@@ -340,6 +359,24 @@ public sealed class Job
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(idempotencyKey);
         }
+    }
+
+    private static Dictionary<string, string>? CopyLabels(IReadOnlyDictionary<string, string>? labels)
+    {
+        if (labels is null || labels.Count == 0)
+        {
+            return null;
+        }
+
+        var copy = new Dictionary<string, string>(labels.Count, StringComparer.Ordinal);
+        foreach (var (key, value) in labels)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(key, nameof(labels));
+            ArgumentNullException.ThrowIfNull(value, nameof(labels));
+            copy.Add(key, value);
+        }
+
+        return copy;
     }
 
     private static JsonElement EnsureObject(JsonElement value, string paramName) =>

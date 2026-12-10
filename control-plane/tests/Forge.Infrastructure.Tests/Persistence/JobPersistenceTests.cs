@@ -26,7 +26,10 @@ public sealed class JobPersistenceTests(PostgresDatabase database)
     [Fact]
     public async Task A_job_round_trips_with_its_attempts_through_its_whole_lifecycle()
     {
-        var job = NewJob(idempotencyKey: $"order-{Guid.NewGuid()}");
+        var job = NewJob(
+            idempotencyKey: $"order-{Guid.NewGuid()}",
+            timeout: TimeSpan.FromMinutes(10),
+            labels: new Dictionary<string, string> { ["tenant"] = "billing", ["priority"] = "high" });
         await AddAsync(job);
         await AssertStoredAsync(job);
 
@@ -107,8 +110,20 @@ public sealed class JobPersistenceTests(PostgresDatabase database)
         await AssertStoredAsync(first);
     }
 
-    private Job NewJob(string? idempotencyKey = null, string clientId = ClientId) =>
-        Job.Submit(_csvTransform, Json("""{ "input": "artifact://in", "operations": [ { "op": "select" } ] }"""), 3, clientId, idempotencyKey, _now);
+    private Job NewJob(
+        string? idempotencyKey = null,
+        string clientId = ClientId,
+        TimeSpan? timeout = null,
+        IReadOnlyDictionary<string, string>? labels = null) =>
+        Job.Submit(
+            _csvTransform,
+            Json("""{ "input": "artifact://in", "operations": [ { "op": "select" } ] }"""),
+            3,
+            timeout,
+            labels,
+            clientId,
+            idempotencyKey,
+            _now);
 
     private void Advance() => _now += TimeSpan.FromSeconds(1);
 
@@ -146,6 +161,8 @@ public sealed class JobPersistenceTests(PostgresDatabase database)
         Assert.Equal(expected.Type, actual.Type);
         Assert.True(JsonElement.DeepEquals(expected.Payload, actual.Payload), actual.Payload.GetRawText());
         Assert.Equal(expected.MaxAttempts, actual.MaxAttempts);
+        Assert.Equal(expected.Timeout, actual.Timeout);
+        Assert.Equal(expected.Labels, actual.Labels);
         Assert.Equal(expected.ClientId, actual.ClientId);
         Assert.Equal(expected.IdempotencyKey, actual.IdempotencyKey);
         Assert.Equal(expected.Status, actual.Status);

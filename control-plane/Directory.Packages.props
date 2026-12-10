@@ -6,6 +6,7 @@
   <ItemGroup Label="Runtime">
     <PackageVersion Include="EFCore.NamingConventions" Version="10.0.1" />
     <PackageVersion Include="Grpc.AspNetCore" Version="2.85.0" />
+    <PackageVersion Include="Microsoft.AspNetCore.OpenApi" Version="10.0.16" />
     <PackageVersion Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.4" />
     <!-- Transitive pins: same EF Core at run time as in the design-time tooling. -->
     <PackageVersion Include="Microsoft.EntityFrameworkCore" Version="10.0.16" />

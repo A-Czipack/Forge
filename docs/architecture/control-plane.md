@@ -27,7 +27,7 @@ Toutes les interfaces (REST, `/health`, gRPC) sont servies en **HTTPS sur un seu
 
 ### 3.1 API publique REST (applications clientes)
 
-Préfixe `/api/v1`, JSON, erreurs au format `application/problem+json` (RFC 9457). Détails dans [ADR-0008](../adr/0008-api-rest-soumission.md).
+Préfixe `/api/v1`, JSON, erreurs au format `application/problem+json` (RFC 9457). Détails dans [ADR-0008](../adr/0008-api-rest-soumission.md). Contrat OpenAPI 3.1 servi par `GET /openapi/v1.json` et publié dans [contracts/openapi/forge-api.v1.json](../../contracts/openapi/forge-api.v1.json) ; un test vérifie qu'ils sont identiques.
 
 | Méthode | Route | Description |
 |---|---|---|
@@ -37,6 +37,13 @@ Préfixe `/api/v1`, JSON, erreurs au format `application/problem+json` (RFC 9457
 | `POST` | `/jobs/{id}/cancel` | Demande d'annulation. → `202`, ou `409` si terminal. |
 | `POST` | `/artifacts` | Téléverser un fichier (flux). → `201 { id, uri, size, sha256 }`. |
 | `GET` | `/artifacts/{id}` | Télécharger un fichier (flux). |
+
+Soumission (F006, cas d'usage `SubmitJob`) :
+
+- Champs : `type` et `payload` (objet JSON, ≤ 1 Mio) obligatoires ; `maxAttempts` (1–10, défaut 3), `timeoutSeconds` (1–86 400, sans défaut), `labels` (≤ 20, clé de 1 à 63 caractères, valeur ≤ 256) facultatifs. Bornes provisoires jusqu'au catalogue des types (F014). Les nombres doivent être des nombres JSON (`"3"` est refusé).
+- Réponses : `202` + `Location` + `{ id, status, createdAt }` ; `400` avec `errors` par champ (noms camelCase, `Idempotency-Key` pour l'en-tête, `body` pour le corps entier) ; `409` si la clé d'idempotence a servi à une soumission différente (extension `jobId`) ; `415` si le corps n'est pas du JSON. Un JSON mal typé (texte au lieu d'un nombre…) est signalé seul, sans les autres erreurs du corps.
+- `Idempotency-Key` (1 à 255 caractères ASCII imprimables ; vide = absent) : même clé et même soumission ⇒ `200` + job existant (même forme de réponse, statut courant) ; « même » compare `type`, `payload` en égalité JSON (ordre des clés, espaces et écriture des nombres ignorés), `maxAttempts`, `timeoutSeconds` et `labels`, valeurs par défaut appliquées. Deux soumissions concurrentes de même clé : l'index unique `(client_id, idempotency_key)` n'en laisse passer qu'une, l'autre est traitée comme un rejeu.
+- Le job est validé en base avant la réponse ; `client_id` vaut `anonymous` jusqu'à l'authentification (F023). Horodatages renvoyés à la microseconde (précision de PostgreSQL).
 
 Exemple de soumission :
 
@@ -75,7 +82,7 @@ Défini dans `contracts/proto/forge/v1/worker.proto` ; voir [worker-protocol.md]
 
 - Les workers appellent `LeaseJobs` en **long polling** (attente max 20 s).
 - La requête de prise de bail sélectionne les jobs `Queued`, `available_at <= now()`, d'un type déclaré par le worker, triés par `priority DESC, available_at ASC`, avec `FOR UPDATE SKIP LOCKED` puis les passe en `Running` dans la même transaction.
-- Pour éviter le polling de la base, chaque insertion émet `NOTIFY forge_jobs, '<job_type>'` ; les requêtes `LeaseJobs` en attente sur cette instance sont réveillées. Un re-scan périodique (1 s) couvre les notifications perdues et les jobs différés.
+- Pour éviter le polling de la base, chaque insertion émet `NOTIFY forge_jobs, '<job_type>'` (émis par `ForgeDbContext` dans la transaction de l'insertion, donc délivré après le commit, depuis F006) ; les requêtes `LeaseJobs` en attente sur cette instance sont réveillées. Un re-scan périodique (1 s) couvre les notifications perdues et les jobs différés.
 
 ## 6. Tâches de fond
 
