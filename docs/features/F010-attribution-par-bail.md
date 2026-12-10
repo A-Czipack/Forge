@@ -28,3 +28,7 @@ Distribuer les jobs `Queued` aux workers compatibles, chacun à un seul worker �
 ## Hors périmètre
 
 Expiration des baux (F016), priorités et différés (F028).
+
+## Notes techniques
+
+- *Constaté le 2026-12-10 (test de notifications, CI de F008)* : une connexion Npgsql qui a fait `LISTEN` puis retourne au pool garde son `LISTEN` côté serveur et met en tampon les notifications reçues entretemps ; le prochain utilisateur de la connexion les reçoit. L'écoute de `forge_jobs` doit donc passer par une connexion dédiée, hors pool (`Pooling=false`), ouverte pour toute la durée de l'écoute.

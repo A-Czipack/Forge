@@ -81,7 +81,10 @@ public sealed class JobNotificationTests(PostgresDatabase database)
 
     private async Task<Listener> ListenAsync()
     {
-        var connection = new NpgsqlConnection(database.ConnectionString);
+        // Outside the pool: a pooled connection keeps its LISTEN once returned, and buffers the notifications
+        // received meanwhile, which a later test would then get from it as if they were its own.
+        var connectionString = new NpgsqlConnectionStringBuilder(database.ConnectionString) { Pooling = false }.ConnectionString;
+        var connection = new NpgsqlConnection(connectionString);
         await connection.OpenAsync(_cancellationToken);
         var listener = new Listener(connection);
         await using var command = new NpgsqlCommand($"LISTEN {ForgeDbContext.JobsChannel}", connection);
