@@ -30,7 +30,7 @@ Décision utilisateur : **le MVP ne livre que le worker CSV** (`csv.transform`).
 | [F006](F006-api-soumission-job.md) | API de soumission de job | Terminée | F005 |
 | [F007](F007-api-consultation-jobs.md) | API de consultation des jobs | Terminée | F005 |
 | [F008](F008-stockage-artefacts.md) | Stockage et API d'artefacts | Terminée | F005 |
-| [F009](F009-enregistrement-workers.md) | Enregistrement des workers (gRPC) | Validée | F002, F005 |
+| [F009](F009-enregistrement-workers.md) | Enregistrement des workers (gRPC) | Terminée | F002, F005 |
 | [F010](F010-attribution-par-bail.md) | Attribution des jobs par bail | Validée | F009 |
 | [F011](F011-heartbeat-et-resultat.md) | Heartbeat et remontée du résultat | Validée | F010 |
 | [F012](F012-sdk-worker-rust.md) | SDK worker Rust | Validée | F002, F011 |

@@ -41,7 +41,7 @@ La dernière commande compare à `main` : elle échoue tant que `main` ne contie
 
 ## Test d'interopérabilité .NET ↔ Rust
 
-Le test `execution-plane/crates/forge-proto/tests/interop.rs` appelle `RegisterWorker` sur un `Forge.Api` démarré, en TLS ([ADR-0013](../docs/adr/0013-tls-sur-tous-les-endpoints-control-plane.md)). Il est ignoré par défaut ; la CI le lance dans le workflow `interop`. En local :
+Le test `execution-plane/crates/forge-proto/tests/interop.rs` appelle `RegisterWorker` et `DeregisterWorker` (F009) sur un `Forge.Api` démarré, en TLS, et vérifie la réponse comme un statut d'erreur (`INVALID_ARGUMENT`) ([ADR-0013](../docs/adr/0013-tls-sur-tous-les-endpoints-control-plane.md)). Il est ignoré par défaut ; la CI le lance dans le workflow `interop`. En local :
 
 1. Exporter le certificat de développement ASP.NET Core en PEM (il est créé par `dotnet dev-certs https` s'il n'existe pas) :
 

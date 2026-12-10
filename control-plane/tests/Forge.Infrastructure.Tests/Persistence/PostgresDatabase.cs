@@ -37,8 +37,8 @@ public sealed class PostgresDatabase : IAsyncLifetime
         {
             await db.Database.ExecuteSqlAsync(
                 $"""
-                INSERT INTO workers (id, job_types, max_concurrency, version, status, registered_at)
-                VALUES ({workerId}, ARRAY['csv.transform'], 4, '1.0.0', 'Online', now())
+                INSERT INTO workers (id, job_types, max_concurrency, version, status, registered_at, last_heartbeat_at)
+                VALUES ({workerId}, ARRAY['csv.transform'], 4, '1.0.0', 'Online', now(), now())
                 """);
         }
     }

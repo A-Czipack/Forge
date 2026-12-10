@@ -6,6 +6,7 @@ using Forge.Api.Workers;
 using Forge.Application;
 using Forge.Application.Artifacts;
 using Forge.Application.Jobs;
+using Forge.Application.Workers;
 using Forge.Infrastructure;
 using Forge.Infrastructure.Artifacts;
 using Forge.Infrastructure.Persistence;
@@ -37,6 +38,13 @@ if (artifactLimits.MaxSizeBytes <= 0)
     throw new InvalidOperationException("Artifacts:MaxSizeBytes must be positive.");
 }
 
+var workerSettings = new WorkerSettings
+{
+    LeaseDuration = builder.Configuration.GetValue("Workers:LeaseDuration", WorkerSettings.DefaultLeaseDuration),
+    HeartbeatInterval = builder.Configuration.GetValue("Workers:HeartbeatInterval", WorkerSettings.DefaultHeartbeatInterval),
+};
+workerSettings.Validate();
+
 builder.Services.AddForgePersistence(connectionString);
 if (!string.IsNullOrWhiteSpace(artifactsRoot))
 {
@@ -45,12 +53,16 @@ if (!string.IsNullOrWhiteSpace(artifactsRoot))
 }
 
 builder.Services.AddSingleton(artifactLimits);
+builder.Services.AddSingleton(workerSettings);
 builder.Services.AddSingleton<IClock, SystemClock>();
 builder.Services.AddScoped<SubmitJob>();
 builder.Services.AddScoped<GetJob>();
 builder.Services.AddScoped<ListJobs>();
 builder.Services.AddScoped<UploadArtifact>();
 builder.Services.AddScoped<DownloadArtifact>();
+builder.Services.AddScoped<RegisterWorker>();
+builder.Services.AddScoped<DeregisterWorker>();
+builder.Services.AddScoped<ListWorkers>();
 
 builder.Services.AddProblemDetails();
 builder.Services.ConfigureHttpJsonOptions(options =>
@@ -84,6 +96,7 @@ app.MapHealthChecks("/health");
 app.MapOpenApi();
 app.MapJobEndpoints();
 app.MapArtifactEndpoints();
+app.MapWorkerEndpoints();
 app.MapGrpcService<WorkerGrpcService>();
 
 await app.RunAsync();
