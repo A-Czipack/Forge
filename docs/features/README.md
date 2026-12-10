@@ -34,7 +34,7 @@ Critères d'acceptation de features `Terminée` qui ne peuvent être constatés 
 
 | ID | Feature | Statut | Dépend de |
 |---|---|---|---|
-| [F004](F004-domaine-job-machine-a-etats.md) | Modèle de domaine Job et machine à états | Validée | F001 |
+| [F004](F004-domaine-job-machine-a-etats.md) | Modèle de domaine Job et machine à états | Terminée | F001 |
 | [F005](F005-persistance-postgresql.md) | Persistance PostgreSQL et migrations | Validée | F003, F004 |
 | [F006](F006-api-soumission-job.md) | API de soumission de job | Validée | F005 |
 | [F007](F007-api-consultation-jobs.md) | API de consultation des jobs | Validée | F005 |
