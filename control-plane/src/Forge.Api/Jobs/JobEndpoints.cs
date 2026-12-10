@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Text.Json;
 using Forge.Application;
 using Forge.Application.Jobs;
+using Forge.Domain.Jobs;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Options;
@@ -30,6 +31,23 @@ public static class JobEndpoints
             .Accepts<SubmitJobRequest>("application/json")
             .ProducesProblem(StatusCodes.Status409Conflict)
             .ProducesProblem(StatusCodes.Status415UnsupportedMediaType);
+
+        jobs.MapGet("/{id:guid}", GetAsync)
+            .WithName("GetJob")
+            .WithSummary("Get a job.")
+            .WithDescription(
+                "State of the job: its submission, its attempts, its result once Succeeded or its error once Failed. "
+                + "Fields without a value are null.")
+            .ProducesProblem(StatusCodes.Status404NotFound);
+
+        jobs.MapGet("/", ListAsync)
+            .WithName("ListJobs")
+            .WithSummary("List jobs.")
+            .WithDescription(
+                "Jobs by submission time, most recent first, without their payload, one page at a time: "
+                + "pass the nextCursor of a page as 'cursor', with the same filters, to get the next one. "
+                + "A job is listed once whatever is submitted meanwhile; jobs submitted after the first page do not show up in the next ones.")
+            .AddOpenApiOperationTransformer(ListJobsOpenApi.DescribeParameters);
 
         return endpoints;
     }
@@ -99,6 +117,38 @@ public static class JobEndpoints
 
             default:
                 throw new InvalidOperationException("Unexpected submission result.");
+        }
+    }
+
+    private static async Task<Results<Ok<JobResponse>, ProblemHttpResult>> GetAsync(
+        [Description("Job id, as returned by the submission.")] Guid id,
+        [FromServices] GetJob getJob,
+        CancellationToken cancellationToken)
+    {
+        var job = id == Guid.Empty ? null : await getJob.ExecuteAsync(new JobId(id), cancellationToken);
+        return job is null
+            ? TypedResults.Problem(statusCode: StatusCodes.Status404NotFound, detail: $"No job has the id {id}.")
+            : TypedResults.Ok(JobResponse.From(job));
+    }
+
+    private static async Task<Results<Ok<JobListResponse>, ValidationProblem>> ListAsync(
+        [FromQuery(Name = ListJobs.Fields.Type)] string? type,
+        [FromQuery(Name = ListJobs.Fields.Status)] string? status,
+        [FromQuery(Name = ListJobs.Fields.Limit)] string? limit,
+        [FromQuery(Name = ListJobs.Fields.Cursor)] string? cursor,
+        [FromServices] ListJobs listJobs,
+        CancellationToken cancellationToken)
+    {
+        switch (await listJobs.ExecuteAsync(new ListJobsQuery(type, status, limit, cursor), cancellationToken))
+        {
+            case JobPage page:
+                return TypedResults.Ok(JobListResponse.From(page));
+
+            case ListJobsInvalid invalid:
+                return TypedResults.ValidationProblem(invalid.Errors, title: "The job list query is invalid.");
+
+            default:
+                throw new InvalidOperationException("Unexpected list result.");
         }
     }
 

@@ -45,6 +45,13 @@ Soumission (F006, cas d'usage `SubmitJob`) :
 - `Idempotency-Key` (1 à 255 caractères ASCII imprimables ; vide = absent) : même clé et même soumission ⇒ `200` + job existant (même forme de réponse, statut courant) ; « même » compare `type`, `payload` en égalité JSON (ordre des clés, espaces et écriture des nombres ignorés), `maxAttempts`, `timeoutSeconds` et `labels`, valeurs par défaut appliquées. Deux soumissions concurrentes de même clé : l'index unique `(client_id, idempotency_key)` n'en laisse passer qu'une, l'autre est traitée comme un rejeu.
 - Le job est validé en base avant la réponse ; `client_id` vaut `anonymous` jusqu'à l'authentification (F023). Horodatages renvoyés à la microseconde (précision de PostgreSQL).
 
+Consultation (F007, cas d'usage `GetJob` et `ListJobs`) :
+
+- `GET /jobs/{id}` → `200` : `id`, `type`, `status`, `payload`, `labels`, `maxAttempts`, `timeoutSeconds`, `attemptCount`, `cancelRequested`, `createdAt`, `startedAt`, `finishedAt`, `result` (si `Succeeded`), `error { code, message }` (si `Failed`) et `attempts[]` (`number`, `workerId`, `outcome`, `startedAt`, `finishedAt`, `error`) dans l'ordre. `404` problem+json pour un identifiant inconnu ou qui n'est pas un UUID.
+- `GET /jobs?type=&status=&limit=&cursor=` → `200 { items, nextCursor }` : jobs du plus récent au plus ancien, résumés sans `payload`, `result`, `error` ni `attempts` (`id`, `type`, `status`, `attemptCount`, `maxAttempts`, `labels`, `createdAt`, `startedAt`, `finishedAt`). Filtres `type` et `status` (nom exact du statut) combinables ; `limit` de 1 à 100, défaut 20 ; un paramètre vide vaut absent ; `400` avec `errors` par paramètre s'il est invalide.
+- Pagination par clé (*keyset*) sur `(created_at, id)` décroissants, servie par les index `ix_jobs_created_at` et `ix_jobs_status_created_at` : `nextCursor` (null sur la dernière page) désigne le dernier job de la page, la page suivante reprend strictement après. Un job n'est donc listé qu'une fois quoi qu'on soumette pendant le parcours, et les jobs soumis après la première page n'apparaissent pas dans les suivantes. Le curseur est opaque (base64url de `created_at` et de l'identifiant, non signé) et se réutilise avec les mêmes filtres.
+- Tous les champs sont toujours présents, `null` quand ils n'ont pas de valeur. Pas encore de restriction aux jobs du client (F023).
+
 Exemple de soumission :
 
 ```http
