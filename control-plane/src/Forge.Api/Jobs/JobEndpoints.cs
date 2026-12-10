@@ -26,6 +26,9 @@ public static class JobEndpoints
             .WithSummary("Submit a job.")
             .WithDescription(
                 "Persists the job, queued, before answering 202 with its Location. "
+                + "The job type must be in the catalogue (GET /api/v1/job-types), which gives the defaults of maxAttempts and "
+                + "timeoutSeconds and the bounds of maxAttempts and of the payload size; otherwise 400 with the extension "
+                + "code 'unknown_job_type'. "
                 + "With an Idempotency-Key already used by the client: 200 and the existing job when the submission is the same "
                 + "(same type, payload as JSON, maxAttempts, timeoutSeconds and labels, defaults applied), 409 otherwise.")
             .Accepts<SubmitJobRequest>("application/json")
@@ -113,7 +116,10 @@ public static class JobEndpoints
                     extensions: new Dictionary<string, object?> { ["jobId"] = conflict.Existing.Id.Value });
 
             case SubmissionInvalid invalid:
-                return TypedResults.ValidationProblem(invalid.Errors, title: "The job submission is invalid.");
+                return TypedResults.ValidationProblem(
+                    invalid.Errors,
+                    title: "The job submission is invalid.",
+                    extensions: invalid.Code is null ? null : new Dictionary<string, object?> { ["code"] = invalid.Code });
 
             default:
                 throw new InvalidOperationException("Unexpected submission result.");

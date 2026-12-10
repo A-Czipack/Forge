@@ -61,8 +61,9 @@ async fn runs_a_job_from_submission_to_result() -> TestResult {
     assert_eq!(read, "id,name\n1,Ada\n");
     assert_eq!(artifact.size_bytes, 14);
 
-    // A job type of its own for each run, the database being kept between runs.
-    let job_type: &'static str = Box::leak(format!("interop.echo{}", unique()?).into_boxed_str());
+    // A job type of the catalogue of the Development environment (appsettings.Development.json). The database is
+    // kept between runs: the worker may also lease jobs left by an interrupted run, which change nothing below.
+    let job_type = "interop.echo";
     let succeeding = rest
         .submit(job_type, json!({ "input": artifact.uri, "n": 2 }))
         .await?;

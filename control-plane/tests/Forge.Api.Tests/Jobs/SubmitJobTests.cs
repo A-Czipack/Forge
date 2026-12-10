@@ -11,7 +11,10 @@ using Npgsql;
 
 namespace Forge.Api.Tests.Jobs;
 
-/// <summary><c>POST /api/v1/jobs</c> (F006), against PostgreSQL: one test per line of the specification table, and more.</summary>
+/// <summary>
+/// <c>POST /api/v1/jobs</c> (F006), against PostgreSQL: one test per line of the specification table, and more;
+/// defaults and bounds of the job type catalogue (F014), with the types of <see cref="TestJobTypes"/>.
+/// </summary>
 public sealed class SubmitJobTests(ForgeApiDatabaseFactory factory)
 {
     private const string ValidBody = """
@@ -25,6 +28,9 @@ public sealed class SubmitJobTests(ForgeApiDatabaseFactory factory)
         """;
 
     private const int MiB = 1024 * 1024;
+
+    /// <summary><c>maxPayloadBytes</c> of <c>csv.transform</c> in appsettings.json.</summary>
+    private const int CsvTransformMaxPayloadBytes = 64 * 1024;
 
     private readonly CancellationToken _cancellationToken = TestContext.Current.CancellationToken;
 
@@ -58,25 +64,83 @@ public sealed class SubmitJobTests(ForgeApiDatabaseFactory factory)
         Assert.Equal(createdAt, job.CreatedAt);
     }
 
-    [Fact]
-    public async Task Omitted_optional_fields_take_their_defaults()
+    [Theory]
+    [InlineData("csv.transform", 3, 600)]
+    [InlineData(TestJobTypes.Bounded, 2, 90)]
+    [InlineData(TestJobTypes.Large, 3, null)]
+    public async Task Omitted_optional_fields_take_the_defaults_of_the_job_type(string type, int maxAttempts, int? timeoutSeconds)
     {
-        using var response = await PostAsync("""{ "type": "csv.transform", "payload": {} }""");
+        using var response = await PostAsync($$"""{ "type": "{{type}}", "payload": {} }""");
 
         Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
         var job = await LoadAsync((await ReadJsonAsync(response)).GetProperty("id").GetGuid());
         Assert.NotNull(job);
-        Assert.Equal(3, job.MaxAttempts);
-        Assert.Null(job.Timeout);
+        Assert.Equal(maxAttempts, job.MaxAttempts);
+        Assert.Equal(timeoutSeconds is { } seconds ? TimeSpan.FromSeconds(seconds) : null, job.Timeout);
         Assert.Null(job.Labels);
     }
 
-    [Fact]
-    public async Task A_payload_of_exactly_1_MiB_is_accepted()
+    [Theory]
+    [InlineData("csv.transform", 1)]
+    [InlineData("csv.transform", 10)]
+    [InlineData(TestJobTypes.Bounded, 4)]
+    public async Task Max_attempts_up_to_the_maximum_of_the_job_type_are_accepted(string type, int maxAttempts)
     {
-        using var response = await PostAsync(WithPayloadOfBytes(MiB));
+        using var response = await PostAsync($$"""{ "type": "{{type}}", "payload": {}, "maxAttempts": {{maxAttempts}} }""");
 
         Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        var job = await LoadAsync((await ReadJsonAsync(response)).GetProperty("id").GetGuid());
+        Assert.Equal(maxAttempts, job?.MaxAttempts);
+    }
+
+    [Theory]
+    [InlineData("csv.transform", CsvTransformMaxPayloadBytes)]
+    [InlineData(TestJobTypes.Bounded, 100)]
+    [InlineData(TestJobTypes.Large, MiB)]
+    public async Task A_payload_of_exactly_the_maximum_size_of_the_job_type_is_accepted(string type, int bytes)
+    {
+        using var response = await PostAsync(WithPayloadOfBytes(bytes, type));
+
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+    }
+
+    [Theory]
+    [InlineData("foo.bar")]
+    [InlineData("csv.transform.v2")]
+    public async Task A_job_type_missing_from_the_catalogue_returns_400_unknown_job_type(string type)
+    {
+        var key = NewKey();
+
+        using var response = await PostAsync($$"""{ "type": "{{type}}", "payload": {} }""", key);
+
+        var problem = await AssertInvalidAsync(response, "type");
+        Assert.Equal("unknown_job_type", problem.GetProperty("code").GetString());
+        Assert.Equal(["type"], problem.GetProperty("errors").EnumerateObject().Select(error => error.Name));
+        Assert.Equal(0, await CountByKeyAsync(key));
+    }
+
+    [Fact]
+    public async Task An_unknown_job_type_is_reported_with_the_errors_that_do_not_depend_on_it()
+    {
+        // maxAttempts 50 is not checked against a maximum: the type giving it is unknown.
+        using var response = await PostAsync(
+            """{ "type": "foo.bar", "payload": [], "maxAttempts": 50, "timeoutSeconds": 0, "labels": { " ": "v" } }""",
+            key: new string('k', 256));
+
+        var problem = await AssertInvalidAsync(response, "type");
+        Assert.Equal("unknown_job_type", problem.GetProperty("code").GetString());
+        Assert.Equal(
+            ["Idempotency-Key", "labels", "payload", "timeoutSeconds", "type"],
+            problem.GetProperty("errors").EnumerateObject().Select(error => error.Name).Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_payload_beyond_the_ceiling_is_refused_whatever_the_job_type()
+    {
+        using var response = await PostAsync(WithPayloadOfBytes(MiB + 1, "foo.bar"));
+
+        var problem = await AssertInvalidAsync(response, "payload");
+        Assert.Equal("unknown_job_type", problem.GetProperty("code").GetString());
     }
 
     [Fact]
@@ -104,7 +168,7 @@ public sealed class SubmitJobTests(ForgeApiDatabaseFactory factory)
         using var first = await PostAsync("""{ "type": "csv.transform", "payload": { "a": 1, "b": [true, null] } }""", key);
 
         using var replay = await PostAsync(
-            """{"labels":{},"maxAttempts":3,"payload":{"b":[ true,null ],"a":1.0},"type":"csv.transform"}""",
+            """{"labels":{},"maxAttempts":3,"timeoutSeconds":600,"payload":{"b":[ true,null ],"a":1.0},"type":"csv.transform"}""",
             key);
 
         Assert.Equal(HttpStatusCode.OK, replay.StatusCode);
@@ -114,7 +178,7 @@ public sealed class SubmitJobTests(ForgeApiDatabaseFactory factory)
     }
 
     [Theory]
-    [InlineData("""{ "type": "csv.transform.v2", "payload": { "input": "artifact://in" } }""")]
+    [InlineData("""{ "type": "api_tests.other", "payload": { "input": "artifact://in" } }""")]
     [InlineData("""{ "type": "csv.transform", "payload": { "input": "artifact://other" } }""")]
     [InlineData("""{ "type": "csv.transform", "payload": { "input": "artifact://in" }, "maxAttempts": 4 }""")]
     [InlineData("""{ "type": "csv.transform", "payload": { "input": "artifact://in" }, "timeoutSeconds": 60 }""")]
@@ -146,9 +210,12 @@ public sealed class SubmitJobTests(ForgeApiDatabaseFactory factory)
         { """{ "type": "csv.transform", "payload": null }""", "payload" },
         { """{ "type": "csv.transform", "payload": [1, 2] }""", "payload" },
         { """{ "type": "csv.transform", "payload": "text" }""", "payload" },
-        { WithPayloadOfBytes(MiB + 1), "payload" },
+        { WithPayloadOfBytes(CsvTransformMaxPayloadBytes + 1), "payload" },
+        { WithPayloadOfBytes(101, TestJobTypes.Bounded), "payload" },
+        { WithPayloadOfBytes(MiB + 1, TestJobTypes.Large), "payload" },
         { """{ "type": "csv.transform", "payload": {}, "maxAttempts": 0 }""", "maxAttempts" },
         { """{ "type": "csv.transform", "payload": {}, "maxAttempts": 11 }""", "maxAttempts" },
+        { """{ "type": "api_tests.bounded", "payload": {}, "maxAttempts": 5 }""", "maxAttempts" },
         { """{ "type": "csv.transform", "payload": {}, "maxAttempts": "many" }""", "maxAttempts" },
         { """{ "type": "csv.transform", "payload": {}, "maxAttempts": 2.5 }""", "maxAttempts" },
         { """{ "type": "csv.transform", "payload": {}, "maxAttempts": "3" }""", "maxAttempts" },
@@ -173,7 +240,8 @@ public sealed class SubmitJobTests(ForgeApiDatabaseFactory factory)
     {
         using var response = await PostAsync(body);
 
-        await AssertInvalidAsync(response, field);
+        var problem = await AssertInvalidAsync(response, field);
+        Assert.False(problem.TryGetProperty("code", out _), problem.GetRawText());
     }
 
     public static TheoryData<string> InvalidIdempotencyKeys => new()
@@ -261,7 +329,7 @@ public sealed class SubmitJobTests(ForgeApiDatabaseFactory factory)
             await listen.ExecuteNonQueryAsync(_cancellationToken);
         }
 
-        using var response = await PostAsync("""{ "type": "api_tests.notified", "payload": {} }""");
+        using var response = await PostAsync($$"""{ "type": "{{TestJobTypes.Notified}}", "payload": {} }""");
 
         Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
         var id = (await ReadJsonAsync(response)).GetProperty("id").GetGuid();
@@ -272,12 +340,12 @@ public sealed class SubmitJobTests(ForgeApiDatabaseFactory factory)
         }
 
         var deadline = DateTime.UtcNow.AddSeconds(5);
-        while (!notified.Contains("api_tests.notified") && DateTime.UtcNow < deadline)
+        while (!notified.Contains(TestJobTypes.Notified) && DateTime.UtcNow < deadline)
         {
             await listener.WaitAsync(TimeSpan.FromMilliseconds(100), _cancellationToken);
         }
 
-        Assert.Contains("api_tests.notified", notified);
+        Assert.Contains(TestJobTypes.Notified, notified);
     }
 
     [Fact]
@@ -299,9 +367,9 @@ public sealed class SubmitJobTests(ForgeApiDatabaseFactory factory)
 
     private static string NewKey() => $"order-{Guid.NewGuid()}";
 
-    /// <summary>A valid submission whose payload is exactly <paramref name="bytes"/> bytes of UTF-8 JSON.</summary>
-    private static string WithPayloadOfBytes(int bytes) =>
-        $$"""{ "type": "csv.transform", "payload": {"data":"{{new string('x', bytes - """{"data":""}""".Length)}}"} }""";
+    /// <summary>A submission whose payload is exactly <paramref name="bytes"/> bytes of UTF-8 JSON.</summary>
+    private static string WithPayloadOfBytes(int bytes, string type = "csv.transform") =>
+        $$"""{ "type": "{{type}}", "payload": {"data":"{{new string('x', bytes - """{"data":""}""".Length)}}"} }""";
 
     private async Task<HttpResponseMessage> PostAsync(string body, string? key = null)
     {

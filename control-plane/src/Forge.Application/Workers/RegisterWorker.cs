@@ -1,3 +1,4 @@
+using Forge.Application.JobTypes;
 using Forge.Domain.Jobs;
 using Forge.Domain.Workers;
 using Microsoft.EntityFrameworkCore;
@@ -20,8 +21,16 @@ public sealed record RegisterWorkerCommand(
 /// <summary>Outcome of <see cref="RegisterWorker"/>.</summary>
 public abstract record RegisterWorkerResult;
 
-/// <summary>The worker is registered, <see cref="WorkerStatus.Online"/>, with the lease and heartbeat timing it must follow.</summary>
-public sealed record WorkerRegistered(Worker Worker, TimeSpan LeaseDuration, TimeSpan HeartbeatInterval) : RegisterWorkerResult;
+/// <summary>
+/// The worker is registered, <see cref="WorkerStatus.Online"/>, with the lease and heartbeat timing it must follow.
+/// <paramref name="UnknownJobTypes"/> lists its job types missing from the catalogue, in its order: no job of these
+/// types is ever submitted, but the worker is registered all the same (F014).
+/// </summary>
+public sealed record WorkerRegistered(
+    Worker Worker,
+    TimeSpan LeaseDuration,
+    TimeSpan HeartbeatInterval,
+    IReadOnlyList<JobType> UnknownJobTypes) : RegisterWorkerResult;
 
 /// <summary>The registration is invalid: messages by field name (as in the worker protocol).</summary>
 public sealed record WorkerRegistrationInvalid(IReadOnlyDictionary<string, string[]> Errors) : RegisterWorkerResult;
@@ -29,8 +38,9 @@ public sealed record WorkerRegistrationInvalid(IReadOnlyDictionary<string, strin
 /// <summary>
 /// Use case: registers a worker and its capabilities (F009). Creates the worker, or updates a known one
 /// (a restarted worker registers again under the same id): either way it is Online afterwards.
+/// Its job types missing from the catalogue are reported, not refused (F014).
 /// </summary>
-public sealed class RegisterWorker(IForgeDbContext db, IClock clock, WorkerSettings settings)
+public sealed class RegisterWorker(IForgeDbContext db, IClock clock, WorkerSettings settings, JobTypeCatalog catalog)
 {
     /// <summary>Field names of the errors, as in the worker protocol (<c>RegisterWorkerRequest</c>).</summary>
     public static class Fields
@@ -83,7 +93,8 @@ public sealed class RegisterWorker(IForgeDbContext db, IClock clock, WorkerSetti
         return Registered(worker);
     }
 
-    private WorkerRegistered Registered(Worker worker) => new(worker, settings.LeaseDuration, settings.HeartbeatInterval);
+    private WorkerRegistered Registered(Worker worker) =>
+        new(worker, settings.LeaseDuration, settings.HeartbeatInterval, [.. worker.JobTypes.Where(type => !catalog.Contains(type))]);
 
     private static Registration? Validate(RegisterWorkerCommand command, ValidationErrors errors)
     {

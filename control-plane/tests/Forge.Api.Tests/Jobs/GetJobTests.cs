@@ -198,7 +198,8 @@ public sealed class GetJobTests(ForgeApiDatabaseFactory factory)
         Assert.Equal(submission.GetProperty("id").GetGuid(), body.GetProperty("id").GetGuid());
         Assert.Equal(submission.GetProperty("createdAt").GetDateTimeOffset(), body.GetProperty("createdAt").GetDateTimeOffset());
         Assert.Equal(3, body.GetProperty("maxAttempts").GetInt32());
-        AssertNull(body, "timeoutSeconds", "labels");
+        Assert.Equal(600, body.GetProperty("timeoutSeconds").GetInt32());
+        AssertNull(body, "labels");
     }
 
     [Theory]

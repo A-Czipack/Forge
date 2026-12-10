@@ -42,6 +42,7 @@ public sealed class ForgeApiDatabaseFactory : WebApplicationFactory<Program>, IA
         builder.UseEnvironment("Testing");
         builder.UseSetting("ConnectionStrings:Forge", ConnectionString);
         builder.UseSetting("Artifacts:RootPath", ArtifactsRoot);
+        TestJobTypes.Configure(builder);
 
         // Keep the test output readable: no log of every SQL command.
         builder.UseSetting("Logging:LogLevel:Default", "Warning");

@@ -17,7 +17,7 @@ flowchart TB
 | Projet | Contenu | Dépend de |
 |---|---|---|
 | `Forge.Domain` | Agrégat `Job` (machine à états, tentatives, bail), `JobType`, `Artifact`, `Worker`, erreurs métier, politique de retry. Aucune dépendance technique. | — |
-| `Forge.Application` | Cas d'usage : `SubmitJob`, `GetJob`, `ListJobs`, `CancelJob`, `RegisterWorker`, `LeaseJobs`, `Heartbeat`, `CompleteJob`, `FailJob`, `ReapExpiredLeases`. Interfaces des ports (`IForgeDbContext`, `IJobQueue`, `IArtifactStore`, `IClock`). | Domain, `Microsoft.EntityFrameworkCore` |
+| `Forge.Application` | Cas d'usage : `SubmitJob`, `GetJob`, `ListJobs`, `CancelJob`, `RegisterWorker`, `LeaseJobs`, `Heartbeat`, `CompleteJob`, `FailJob`, `ReapExpiredLeases`, `ListJobTypes` ; catalogue des types `JobTypeCatalog`. Interfaces des ports (`IForgeDbContext`, `IJobQueue`, `IArtifactStore`, `IClock`). | Domain, `Microsoft.EntityFrameworkCore` |
 | `Forge.Infrastructure` | Implémentations PostgreSQL (EF Core + SQL explicite pour la prise de bail), `LISTEN/NOTIFY`, stockage d'artefacts (fichiers puis S3), migrations. | Application, Domain |
 | `Forge.Api` | Endpoints REST (Minimal APIs), service gRPC `WorkerService`, `BackgroundService` (reaper, timeouts), configuration, OpenTelemetry, health checks. | tous |
 
@@ -38,12 +38,14 @@ Préfixe `/api/v1`, JSON, erreurs au format `application/problem+json` (RFC 9457
 | `POST` | `/artifacts` | Téléverser un fichier (flux). → `201 { id, uri, sizeBytes, sha256, contentType }`. |
 | `GET` | `/artifacts/{id}` | Télécharger un fichier (flux), `ETag` = sha256. |
 | `GET` | `/workers` | Workers enregistrés, leurs capacités et leur dernier signe de vie (diagnostic). |
+| `GET` | `/job-types` | Catalogue des types de job, leurs paramètres et le nombre de workers en ligne par type. |
 
 Soumission (F006, cas d'usage `SubmitJob`) :
 
-- Champs : `type` et `payload` (objet JSON, ≤ 1 Mio) obligatoires ; `maxAttempts` (1–10, défaut 3), `timeoutSeconds` (1–86 400, sans défaut), `labels` (≤ 20, clé de 1 à 63 caractères, valeur ≤ 256) facultatifs. Bornes provisoires jusqu'au catalogue des types (F014). Les nombres doivent être des nombres JSON (`"3"` est refusé).
+- Champs : `type` (présent dans le catalogue, §7) et `payload` (objet JSON, au plus `maxPayloadBytes` du type) obligatoires ; `maxAttempts` (1 à `maxMaxAttempts` du type, défaut `defaultMaxAttempts`), `timeoutSeconds` (1–86 400 quel que soit le type, défaut `defaultTimeout` du type s'il en a un, sinon aucun), `labels` (≤ 20, clé de 1 à 63 caractères, valeur ≤ 256) facultatifs. Les nombres doivent être des nombres JSON (`"3"` est refusé).
+- Type absent du catalogue (F014) : `400` avec `errors.type` et l'extension `code: "unknown_job_type"`, accompagné des autres erreurs vérifiables sans le type (payload non objet ou au-delà du plafond de 1 Mio, `timeoutSeconds`, `labels`, clé d'idempotence) ; `maxAttempts` n'est alors vérifié que contre son minimum. Les autres `400` n'ont pas d'extension `code`.
 - Réponses : `202` + `Location` + `{ id, status, createdAt }` ; `400` avec `errors` par champ (noms camelCase, `Idempotency-Key` pour l'en-tête, `body` pour le corps entier) ; `409` si la clé d'idempotence a servi à une soumission différente (extension `jobId`) ; `415` si le corps n'est pas du JSON. Un JSON mal typé (texte au lieu d'un nombre…) est signalé seul, sans les autres erreurs du corps.
-- `Idempotency-Key` (1 à 255 caractères ASCII imprimables ; vide = absent) : même clé et même soumission ⇒ `200` + job existant (même forme de réponse, statut courant) ; « même » compare `type`, `payload` en égalité JSON (ordre des clés, espaces et écriture des nombres ignorés), `maxAttempts`, `timeoutSeconds` et `labels`, valeurs par défaut appliquées. Deux soumissions concurrentes de même clé : l'index unique `(client_id, idempotency_key)` n'en laisse passer qu'une, l'autre est traitée comme un rejeu.
+- `Idempotency-Key` (1 à 255 caractères ASCII imprimables ; vide = absent) : même clé et même soumission ⇒ `200` + job existant (même forme de réponse, statut courant) ; « même » compare `type`, `payload` en égalité JSON (ordre des clés, espaces et écriture des nombres ignorés), `maxAttempts`, `timeoutSeconds` et `labels`, valeurs par défaut du catalogue appliquées (changer un défaut du catalogue fait donc d'un rejeu qui omet le champ un `409`). La soumission est validée avant la recherche de la clé : un rejeu dont le type a quitté le catalogue reçoit `400`. Deux soumissions concurrentes de même clé : l'index unique `(client_id, idempotency_key)` n'en laisse passer qu'une, l'autre est traitée comme un rejeu.
 - Le job est validé en base avant la réponse ; `client_id` vaut `anonymous` jusqu'à l'authentification (F023). Horodatages renvoyés à la microseconde (précision de PostgreSQL).
 
 Consultation (F007, cas d'usage `GetJob` et `ListJobs`) :
@@ -64,6 +66,10 @@ Artefacts (F008, cas d'usage `UploadArtifact` et `DownloadArtifact`, [ADR-0009](
 Workers (F009, cas d'usage `ListWorkers`) :
 
 - `GET /workers` → `200 { items }` : tous les workers enregistrés, `Offline` compris, triés par `id` (ordre ordinal), sans filtre ni pagination. Chaque élément : `id`, `jobTypes`, `maxConcurrency`, `version`, `labels` (null s'il n'en a pas), `status` (`Online`, `Draining`, `Offline`), `registeredAt`, `lastHeartbeatAt`. Lecture seule : les workers s'enregistrent par le service gRPC (§3.2).
+
+Types de job (F014, cas d'usage `ListJobTypes`) :
+
+- `GET /job-types` → `200 { items }` : chaque type du catalogue (§7), trié par nom (ordre ordinal), avec `type`, `defaultMaxAttempts`, `maxMaxAttempts`, `defaultTimeoutSeconds` (null s'il n'y en a pas), `maxPayloadBytes` et `onlineWorkers` (workers au statut `Online` déclarant ce type ; informationnel, un worker arrêté sans se désenregistrer reste `Online`). Les types déclarés par des workers mais absents du catalogue ne sont pas listés.
 
 Exemple de soumission :
 
@@ -125,4 +131,14 @@ Exécutables sur plusieurs instances simultanément : les mises à jour sont con
 
 ## 7. Configuration des types de job
 
-Un catalogue (fichier de configuration au MVP) définit par `JobType` : `maxAttempts` par défaut et maximal, `timeout` par défaut, taille maximale de payload. Un job dont le type est inconnu du catalogue est **refusé** à la soumission (`400`), ce qui évite les jobs orphelins sans worker.
+Un catalogue (fichier de configuration au MVP, section `JobTypes`, F014) définit par `JobType` : `maxAttempts` par défaut et maximal, `timeout` par défaut, taille maximale de payload. Un job dont le type est inconnu du catalogue est **refusé** à la soumission (`400`, `unknown_job_type`), ce qui évite les jobs orphelins sans worker. Un worker qui déclare un type absent est enregistré quand même, mais `RegisterWorker` le lui signale dans `unknown_job_types` (le SDK journalise un avertissement, le Control Plane aussi).
+
+```json
+"JobTypes": {
+  "csv.transform": { "defaultMaxAttempts": 3, "maxMaxAttempts": 10, "defaultTimeout": "00:10:00", "maxPayloadBytes": 65536 }
+}
+```
+
+- `defaultMaxAttempts`, `maxMaxAttempts` et `maxPayloadBytes` sont obligatoires, `defaultTimeout` facultatif (aucun timeout par défaut sans lui).
+- Le Control Plane refuse de démarrer, en listant chaque problème, sur un catalogue vide ou une entrée incohérente : nom qui n'est pas un `JobType`, valeur manquante, `maxMaxAttempts` < 1, `defaultMaxAttempts` hors de 1–`maxMaxAttempts`, `defaultTimeout` qui n'est pas un nombre entier de secondes entre 1 s et 24 h, `maxPayloadBytes` hors de 1 octet–1 Mio (plafond de [ADR-0009](../adr/0009-donnees-volumineuses-par-reference.md)). `Forge.Api migrate` ne lit pas le catalogue.
+- Le catalogue est lu au démarrage : le modifier demande un redémarrage. Par variable d'environnement : `JobTypes__csv.transform__maxPayloadBytes`.

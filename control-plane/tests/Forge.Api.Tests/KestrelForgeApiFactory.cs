@@ -41,6 +41,7 @@ public sealed class KestrelForgeApiFactory : WebApplicationFactory<Program>
         builder.UseEnvironment("Testing");
         builder.UseSetting("ConnectionStrings:Forge", _database.ConnectionString);
         builder.UseSetting("Artifacts:RootPath", _database.ArtifactsRoot);
+        TestJobTypes.Configure(builder);
         builder.UseSetting("Kestrel:Endpoints:Https:Url", "http://127.0.0.1:0");
         builder.UseSetting("Kestrel:Endpoints:Https:Protocols", _protocols);
         builder.UseSetting("Logging:LogLevel:Default", "Warning");

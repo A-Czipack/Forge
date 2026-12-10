@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using Forge.Application.JobTypes;
 using Forge.Domain.Jobs;
 using Microsoft.EntityFrameworkCore;
 
@@ -7,30 +8,13 @@ namespace Forge.Application.Jobs;
 
 /// <summary>
 /// Use case: validates a submission, then creates a queued job, persisted before returning (F006).
+/// The job type must be in the catalogue, which gives the defaults and bounds of the submission (F014).
 /// A submission with an idempotency key already used by the client creates nothing: it returns the
 /// existing job when the submission is the same, a conflict otherwise. "The same" compares the
 /// effective values (defaults applied) and the payload as JSON (key order and whitespace ignored).
 /// </summary>
-public sealed class SubmitJob(IForgeDbContext db, IClock clock)
+public sealed class SubmitJob(IForgeDbContext db, IClock clock, JobTypeCatalog catalog)
 {
-    /// <summary>Attempts of a job whose submission gives none.</summary>
-    public const int DefaultMaxAttempts = 3;
-
-    /// <summary>Bounds of <see cref="SubmitJobCommand.MaxAttempts"/>, until the job type catalogue (F014).</summary>
-    public const int MinMaxAttempts = 1;
-
-    /// <inheritdoc cref="MinMaxAttempts"/>
-    public const int MaxMaxAttempts = 10;
-
-    /// <summary>Bounds of <see cref="SubmitJobCommand.TimeoutSeconds"/>: one second to 24 hours.</summary>
-    public const int MinTimeoutSeconds = 1;
-
-    /// <inheritdoc cref="MinTimeoutSeconds"/>
-    public const int MaxTimeoutSeconds = 86_400;
-
-    /// <summary>Maximum size of the payload, as UTF-8 JSON: 1 MiB. Larger data goes through an artifact.</summary>
-    public const int MaxPayloadBytes = 1024 * 1024;
-
     public const int MaxLabels = LabelRules.MaxCount;
 
     public const int MaxLabelKeyLength = LabelRules.MaxKeyLength;
@@ -50,15 +34,22 @@ public sealed class SubmitJob(IForgeDbContext db, IClock clock)
         public const string IdempotencyKey = "Idempotency-Key";
     }
 
+    /// <summary>Codes of the refusals that a client may handle, as in the public API.</summary>
+    public static class ErrorCodes
+    {
+        /// <summary>The job type is missing from the catalogue: no worker is expected to execute it.</summary>
+        public const string UnknownJobType = "unknown_job_type";
+    }
+
     public async Task<SubmitJobResult> ExecuteAsync(SubmitJobCommand command, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(command);
 
         var errors = new ValidationErrors();
-        var submission = Validate(command, errors);
+        var submission = Validate(command, errors, out var unknownType);
         if (submission is null)
         {
-            return new SubmissionInvalid(errors.ToDictionary());
+            return new SubmissionInvalid(errors.ToDictionary(), unknownType ? ErrorCodes.UnknownJobType : null);
         }
 
         var key = command.IdempotencyKey;
@@ -96,16 +87,26 @@ public sealed class SubmitJob(IForgeDbContext db, IClock clock)
         }
     }
 
-    private static Submission? Validate(SubmitJobCommand command, ValidationErrors errors)
+    /// <summary>
+    /// The submission with its defaults applied, or null with the errors. The bounds that depend on the job type are
+    /// checked only when the type is in the catalogue; <paramref name="unknownType"/> tells when it is not.
+    /// </summary>
+    private Submission? Validate(SubmitJobCommand command, ValidationErrors errors, out bool unknownType)
     {
-        JobType? type = null;
+        unknownType = false;
+        JobTypeDefinition? definition = null;
         if (command.Type is null)
         {
             errors.Add(Fields.Type, "The job type is required.");
         }
-        else if (!JobType.TryParse(command.Type, out type))
+        else if (!JobType.TryParse(command.Type, out var type))
         {
             errors.Add(Fields.Type, $"The job type must be formatted 'domain.action[.vN]' in lower case, in at most {JobType.MaxLength} characters.");
+        }
+        else if (!catalog.TryGet(type, out definition))
+        {
+            unknownType = true;
+            errors.Add(Fields.Type, $"The job type '{type}' is not in the catalogue: no worker executes it.");
         }
 
         var payload = command.Payload;
@@ -117,20 +118,31 @@ public sealed class SubmitJob(IForgeDbContext db, IClock clock)
         {
             errors.Add(Fields.Payload, "The payload must be a JSON object.");
         }
-        else if (Encoding.UTF8.GetByteCount(payload.Value.GetRawText()) > MaxPayloadBytes)
+        else
         {
-            errors.Add(Fields.Payload, $"The payload must not exceed {MaxPayloadBytes} bytes; pass larger data as an artifact.");
+            // Without a known type, only the ceiling of every type applies.
+            var maxPayloadBytes = definition?.MaxPayloadBytes ?? JobTypeCatalog.PayloadBytesCeiling;
+            if (Encoding.UTF8.GetByteCount(payload.Value.GetRawText()) > maxPayloadBytes)
+            {
+                errors.Add(Fields.Payload, $"The payload must not exceed {maxPayloadBytes} bytes; pass larger data as an artifact.");
+            }
         }
 
-        var maxAttempts = command.MaxAttempts ?? DefaultMaxAttempts;
-        if (maxAttempts is < MinMaxAttempts or > MaxMaxAttempts)
+        if (command.MaxAttempts < JobTypeCatalog.MinMaxAttempts
+            || (definition is not null && command.MaxAttempts > definition.MaxMaxAttempts))
         {
-            errors.Add(Fields.MaxAttempts, $"The maximum number of attempts must be between {MinMaxAttempts} and {MaxMaxAttempts}.");
+            errors.Add(
+                Fields.MaxAttempts,
+                definition is null
+                    ? $"The maximum number of attempts must be at least {JobTypeCatalog.MinMaxAttempts}."
+                    : $"The maximum number of attempts must be between {JobTypeCatalog.MinMaxAttempts} and {definition.MaxMaxAttempts}.");
         }
 
-        if (command.TimeoutSeconds is < MinTimeoutSeconds or > MaxTimeoutSeconds)
+        if (command.TimeoutSeconds is < JobTypeCatalog.MinTimeoutSeconds or > JobTypeCatalog.MaxTimeoutSeconds)
         {
-            errors.Add(Fields.TimeoutSeconds, $"The timeout must be between {MinTimeoutSeconds} and {MaxTimeoutSeconds} seconds.");
+            errors.Add(
+                Fields.TimeoutSeconds,
+                $"The timeout must be between {JobTypeCatalog.MinTimeoutSeconds} and {JobTypeCatalog.MaxTimeoutSeconds} seconds.");
         }
 
         var labels = LabelRules.Validate(command.Labels, Fields.Labels, errors);
@@ -138,10 +150,10 @@ public sealed class SubmitJob(IForgeDbContext db, IClock clock)
 
         return errors.Count == 0
             ? new Submission(
-                type!,
+                definition!.Type,
                 payload!.Value,
-                maxAttempts,
-                command.TimeoutSeconds is { } seconds ? TimeSpan.FromSeconds(seconds) : null,
+                command.MaxAttempts ?? definition.DefaultMaxAttempts,
+                command.TimeoutSeconds is { } seconds ? TimeSpan.FromSeconds(seconds) : definition.DefaultTimeout,
                 labels)
             : null;
     }
