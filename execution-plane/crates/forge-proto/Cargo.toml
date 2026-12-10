@@ -6,6 +6,11 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[features]
+# Also generates the gRPC server side (`worker_service_server`), only for tests that
+# need a fake Control Plane: workers are gRPC clients.
+server = ["tonic/server"]
+
 [dependencies]
 prost.workspace = true
 prost-types.workspace = true

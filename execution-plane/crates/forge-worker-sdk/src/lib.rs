@@ -1,4 +1,39 @@
-//! Common runtime shared by Forge workers: registration, lease loop, heartbeat,
-//! cancellation and graceful shutdown.
+//! Common runtime of Forge workers (execution-plane.md §3–4).
 //!
-//! Intentionally empty for now: the runtime is delivered by feature F012.
+//! A specialised worker is a binary that implements one [`JobHandler`] per job type and hands
+//! them to a [`WorkerBuilder`]; the SDK does the rest:
+//!
+//! - registration of the worker with the job types of its handlers;
+//! - lease loop bounded by the concurrency (`FORGE_WORKER_CONCURRENCY`), one task per job;
+//! - one grouped heartbeat for every lease; a lease reported lost, or expired while the
+//!   Control Plane cannot be reached, cancels its handler and drops its outcome;
+//! - report of the outcome (`CompleteJob` / `FailJob`), retried with backoff on transient
+//!   failures while the lease runs;
+//! - reconnection with backoff, at startup or later, and new registration if the Control Plane
+//!   no longer knows the worker;
+//! - streamed reading and writing of artifacts ([`JobContext::artifacts`]);
+//! - `tracing` logs within a `job` span carrying `job_id`, `job_type`, `attempt` and
+//!   `lease_id`.
+//!
+//! See [`JobHandler`] for a complete example.
+
+mod artifacts;
+mod config;
+mod connect;
+mod convert;
+mod handler;
+mod leases;
+mod retry;
+mod runtime;
+
+pub use artifacts::{
+    ARTIFACT_URI_SCHEME, Artifact, ArtifactClient, ArtifactError, ArtifactReader, ArtifactWriter,
+};
+pub use async_trait::async_trait;
+pub use config::{
+    CONTROL_PLANE_CA_CERT_VAR, CONTROL_PLANE_URL_VAR, ConfigError, WORKER_CONCURRENCY_VAR,
+    WORKER_ID_VAR, WorkerConfig,
+};
+pub use handler::{JobContext, JobError, JobHandler};
+pub use runtime::{WorkerBuilder, WorkerError};
+pub use tokio_util::sync::CancellationToken;

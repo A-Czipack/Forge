@@ -1,0 +1,151 @@
+//! Leases held by the worker, shared by the heartbeat task and the job tasks.
+
+use std::collections::HashMap;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
+
+/// Why an attempt was stopped before reporting its outcome.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StopReason {
+    /// A heartbeat reported the lease as lost.
+    Lost,
+    /// The lease expired without being extended (Control Plane unreachable).
+    Expired,
+    /// The worker is stopping.
+    Shutdown,
+}
+
+impl StopReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Lost => "lease lost",
+            Self::Expired => "lease expired",
+            Self::Shutdown => "worker stopping",
+        }
+    }
+}
+
+#[derive(Debug)]
+struct Lease {
+    /// Instant the lease expires at, as far as the worker knows. Estimated on the monotonic
+    /// clock, never later than the Control Plane's: the instant a heartbeat was sent plus the
+    /// lease duration (the Control Plane extends it from the instant it receives it).
+    expires_at: Instant,
+    cancellation: CancellationToken,
+    stop_reason: Option<StopReason>,
+}
+
+/// The leases of the attempts in progress, by lease id.
+#[derive(Debug, Default)]
+pub(crate) struct LeaseRegistry {
+    leases: Mutex<HashMap<String, Lease>>,
+}
+
+impl LeaseRegistry {
+    /// Holds a new lease, cancelled with `cancellation`.
+    pub fn insert(&self, lease_id: &str, expires_at: Instant, cancellation: CancellationToken) {
+        self.lock().insert(
+            lease_id.to_owned(),
+            Lease {
+                expires_at,
+                cancellation,
+                stop_reason: None,
+            },
+        );
+    }
+
+    pub fn remove(&self, lease_id: &str) {
+        self.lock().remove(lease_id);
+    }
+
+    /// Lease ids to send in a heartbeat.
+    pub fn lease_ids(&self) -> Vec<String> {
+        self.lock().keys().cloned().collect()
+    }
+
+    /// Pushes the expiry of a lease back to `expires_at` (never earlier).
+    pub fn extend(&self, lease_id: &str, expires_at: Instant) {
+        if let Some(lease) = self.lock().get_mut(lease_id) {
+            lease.expires_at = lease.expires_at.max(expires_at);
+        }
+    }
+
+    pub fn expires_at(&self, lease_id: &str) -> Option<Instant> {
+        self.lock().get(lease_id).map(|lease| lease.expires_at)
+    }
+
+    /// Stops the attempt of a lease: its token is cancelled. The first reason is kept.
+    pub fn stop(&self, lease_id: &str, reason: StopReason) {
+        if let Some(lease) = self.lock().get_mut(lease_id) {
+            lease.stop_reason.get_or_insert(reason);
+            lease.cancellation.cancel();
+        }
+    }
+
+    /// Why the attempt of a lease was stopped, if it was.
+    pub fn stop_reason(&self, lease_id: &str) -> Option<StopReason> {
+        self.lock()
+            .get(lease_id)
+            .and_then(|lease| lease.stop_reason)
+    }
+
+    fn lock(&self) -> MutexGuard<'_, HashMap<String, Lease>> {
+        // The map stays consistent even if a holder panicked: every update is a single step.
+        self.leases.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn extends_a_lease_but_never_shortens_it() {
+        let registry = LeaseRegistry::default();
+        let now = Instant::now();
+        registry.insert("a", now + Duration::from_secs(30), CancellationToken::new());
+
+        registry.extend("a", now + Duration::from_secs(40));
+        assert_eq!(
+            registry.expires_at("a"),
+            Some(now + Duration::from_secs(40))
+        );
+
+        registry.extend("a", now + Duration::from_secs(35));
+        assert_eq!(
+            registry.expires_at("a"),
+            Some(now + Duration::from_secs(40))
+        );
+
+        registry.extend("unknown", now);
+        assert_eq!(registry.expires_at("unknown"), None);
+    }
+
+    #[test]
+    fn stopping_a_lease_cancels_its_token_and_keeps_the_first_reason() {
+        let registry = LeaseRegistry::default();
+        let token = CancellationToken::new();
+        registry.insert("a", Instant::now(), token.clone());
+
+        registry.stop("a", StopReason::Lost);
+        registry.stop("a", StopReason::Expired);
+
+        assert!(token.is_cancelled());
+        assert_eq!(registry.stop_reason("a"), Some(StopReason::Lost));
+    }
+
+    #[test]
+    fn lists_and_forgets_leases() {
+        let registry = LeaseRegistry::default();
+        registry.insert("a", Instant::now(), CancellationToken::new());
+        registry.insert("b", Instant::now(), CancellationToken::new());
+
+        registry.remove("a");
+
+        assert_eq!(registry.lease_ids(), vec!["b".to_owned()]);
+    }
+}
