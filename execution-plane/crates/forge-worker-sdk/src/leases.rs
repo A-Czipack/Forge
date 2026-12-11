@@ -13,6 +13,8 @@ pub(crate) enum StopReason {
     Lost,
     /// The lease expired without being extended (Control Plane unreachable).
     Expired,
+    /// The attempt reached its deadline (timeout of the job): the Control Plane ends it.
+    Deadline,
     /// The worker is stopping.
     Shutdown,
 }
@@ -22,6 +24,7 @@ impl StopReason {
         match self {
             Self::Lost => "lease lost",
             Self::Expired => "lease expired",
+            Self::Deadline => "deadline reached",
             Self::Shutdown => "worker stopping",
         }
     }
@@ -31,8 +34,12 @@ impl StopReason {
 struct Lease {
     /// Instant the lease expires at, as far as the worker knows. Estimated on the monotonic
     /// clock, never later than the Control Plane's: the instant a heartbeat was sent plus the
-    /// lease duration (the Control Plane extends it from the instant it receives it).
+    /// lease duration (the Control Plane extends it from the instant it receives it), capped at
+    /// the deadline.
     expires_at: Instant,
+    /// Deadline of the attempt (start + timeout of the job), if it has one: the lease never
+    /// goes beyond it.
+    deadline: Option<Instant>,
     /// Stops the attempt: its handler is dropped and its outcome too.
     cancellation: CancellationToken,
     stop_reason: Option<StopReason>,
@@ -51,19 +58,22 @@ pub(crate) struct LeaseRegistry {
 }
 
 impl LeaseRegistry {
-    /// Holds a new lease, stopped with `cancellation`; returns the token of its handler, a
-    /// child of `cancellation`.
+    /// Holds a new lease expiring at `expires_at`, capped at the `deadline` of its attempt if
+    /// it has one, stopped with `cancellation`; returns the token of its handler, a child of
+    /// `cancellation`.
     pub fn insert(
         &self,
         lease_id: &str,
         expires_at: Instant,
+        deadline: Option<Instant>,
         cancellation: CancellationToken,
     ) -> CancellationToken {
         let handler_cancellation = cancellation.child_token();
         self.lock().insert(
             lease_id.to_owned(),
             Lease {
-                expires_at,
+                expires_at: cap(expires_at, deadline),
+                deadline,
                 cancellation,
                 stop_reason: None,
                 handler_cancellation: handler_cancellation.clone(),
@@ -82,11 +92,20 @@ impl LeaseRegistry {
         self.lock().keys().cloned().collect()
     }
 
-    /// Pushes the expiry of a lease back to `expires_at` (never earlier).
+    /// Pushes the expiry of a lease back to `expires_at` (never earlier), capped at its
+    /// deadline.
     pub fn extend(&self, lease_id: &str, expires_at: Instant) {
         if let Some(lease) = self.lock().get_mut(lease_id) {
-            lease.expires_at = lease.expires_at.max(expires_at);
+            lease.expires_at = lease.expires_at.max(cap(expires_at, lease.deadline));
         }
+    }
+
+    /// Whether the attempt of a lease has a deadline and reached it at `now`.
+    pub fn reached_deadline(&self, lease_id: &str, now: Instant) -> bool {
+        self.lock()
+            .get(lease_id)
+            .and_then(|lease| lease.deadline)
+            .is_some_and(|deadline| deadline <= now)
     }
 
     pub fn expires_at(&self, lease_id: &str) -> Option<Instant> {
@@ -137,6 +156,11 @@ impl LeaseRegistry {
     }
 }
 
+/// `expires_at`, never beyond `deadline`.
+fn cap(expires_at: Instant, deadline: Option<Instant>) -> Instant {
+    deadline.map_or(expires_at, |deadline| expires_at.min(deadline))
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -147,7 +171,12 @@ mod tests {
     fn extends_a_lease_but_never_shortens_it() {
         let registry = LeaseRegistry::default();
         let now = Instant::now();
-        registry.insert("a", now + Duration::from_secs(30), CancellationToken::new());
+        registry.insert(
+            "a",
+            now + Duration::from_secs(30),
+            None,
+            CancellationToken::new(),
+        );
 
         registry.extend("a", now + Duration::from_secs(40));
         assert_eq!(
@@ -166,10 +195,65 @@ mod tests {
     }
 
     #[test]
+    fn a_lease_is_never_held_nor_extended_beyond_its_deadline() {
+        let registry = LeaseRegistry::default();
+        let now = Instant::now();
+        let deadline = now + Duration::from_secs(60);
+        registry.insert(
+            "long",
+            now + Duration::from_secs(30),
+            Some(deadline),
+            CancellationToken::new(),
+        );
+        registry.insert(
+            "short",
+            now + Duration::from_secs(30),
+            Some(now + Duration::from_secs(10)),
+            CancellationToken::new(),
+        );
+
+        assert_eq!(
+            registry.expires_at("short"),
+            Some(now + Duration::from_secs(10))
+        );
+        registry.extend("long", now + Duration::from_secs(50));
+        assert_eq!(
+            registry.expires_at("long"),
+            Some(now + Duration::from_secs(50))
+        );
+        registry.extend("long", now + Duration::from_secs(70));
+        assert_eq!(registry.expires_at("long"), Some(deadline));
+
+        assert!(!registry.reached_deadline("long", deadline - Duration::from_millis(1)));
+        assert!(registry.reached_deadline("long", deadline));
+        assert!(!registry.reached_deadline("unknown", deadline));
+    }
+
+    #[test]
+    fn a_lease_without_deadline_never_reaches_one() {
+        let registry = LeaseRegistry::default();
+        let now = Instant::now();
+        registry.insert(
+            "a",
+            now + Duration::from_secs(30),
+            None,
+            CancellationToken::new(),
+        );
+
+        registry.extend("a", now + Duration::from_secs(3600));
+
+        assert_eq!(
+            registry.expires_at("a"),
+            Some(now + Duration::from_secs(3600))
+        );
+        assert!(!registry.reached_deadline("a", now + Duration::from_secs(7200)));
+    }
+
+    #[test]
     fn stopping_a_lease_cancels_its_token_and_keeps_the_first_reason() {
         let registry = LeaseRegistry::default();
         let token = CancellationToken::new();
-        registry.insert("a", Instant::now(), token.clone());
+        registry.insert("a", Instant::now(), None, token.clone());
 
         registry.stop("a", StopReason::Lost);
         registry.stop("a", StopReason::Expired);
@@ -182,7 +266,7 @@ mod tests {
     fn stopping_a_lease_cancels_the_token_of_its_handler_too() {
         let registry = LeaseRegistry::default();
         let token = CancellationToken::new();
-        let handler_token = registry.insert("a", Instant::now(), token.clone());
+        let handler_token = registry.insert("a", Instant::now(), None, token.clone());
 
         registry.stop("a", StopReason::Shutdown);
 
@@ -194,7 +278,7 @@ mod tests {
     fn a_cancel_request_cancels_the_handler_token_only_once_and_keeps_the_first_instant() {
         let registry = LeaseRegistry::default();
         let token = CancellationToken::new();
-        let handler_token = registry.insert("a", Instant::now(), token.clone());
+        let handler_token = registry.insert("a", Instant::now(), None, token.clone());
         let first = Instant::now();
 
         assert!(registry.request_cancel("a", first));
@@ -210,8 +294,8 @@ mod tests {
     #[test]
     fn lists_and_forgets_leases() {
         let registry = LeaseRegistry::default();
-        registry.insert("a", Instant::now(), CancellationToken::new());
-        registry.insert("b", Instant::now(), CancellationToken::new());
+        registry.insert("a", Instant::now(), None, CancellationToken::new());
+        registry.insert("b", Instant::now(), None, CancellationToken::new());
 
         registry.remove("a");
 

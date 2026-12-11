@@ -5,6 +5,7 @@ use std::fmt;
 
 use async_trait::async_trait;
 use serde_json::Value;
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::artifacts::ArtifactClient;
@@ -34,6 +35,11 @@ use crate::artifacts::ArtifactClient;
 /// with its code, [`JobError::Fatal`] stays `FailJob FATAL`. A handler that has not returned
 /// `FORGE_CANCEL_GRACE` after the cancellation (10 s by default) is dropped and the attempt
 /// reported `FailJob CANCELLED cancel_grace_exceeded`.
+///
+/// When the job has a timeout, each attempt has a [deadline](JobContext::deadline): the lease
+/// never goes beyond it. At the deadline the token is cancelled, the handler is dropped and its
+/// outcome too, without any report: the Control Plane ends the attempt in `Timeout` and retries
+/// the job while attempts remain. A handler should bound its own calls by the deadline.
 ///
 /// # Example
 ///
@@ -167,6 +173,7 @@ pub struct JobContext {
     pub(crate) job_type: String,
     pub(crate) attempt: u32,
     pub(crate) lease_id: String,
+    pub(crate) deadline: Option<Instant>,
     pub(crate) cancellation: CancellationToken,
     pub(crate) artifacts: ArtifactClient,
 }
@@ -192,8 +199,16 @@ impl JobContext {
         &self.lease_id
     }
 
-    /// Cancelled when the attempt must stop: lease lost or expired, worker stopping (its result
-    /// is then dropped), or job cancelled by its client (the handler should then return, see
+    /// Deadline of the attempt, when the job has a timeout: the attempt is stopped and its
+    /// outcome dropped there (see [`JobHandler`]). Converted from the `deadline` of the lease to
+    /// the monotonic clock when the lease is received, so that a handler may bound its own calls
+    /// with it, e.g. with [`tokio::time::timeout_at`].
+    pub fn deadline(&self) -> Option<Instant> {
+        self.deadline
+    }
+
+    /// Cancelled when the attempt must stop: lease lost or expired, deadline reached, worker
+    /// stopping (its result is then dropped), or job cancelled by its client (the handler should then return, see
     /// [`JobHandler`]).
     pub fn cancellation(&self) -> &CancellationToken {
         &self.cancellation

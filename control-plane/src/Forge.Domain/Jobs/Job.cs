@@ -51,7 +51,10 @@ public sealed class Job
     /// <summary>Maximum number of attempts, at least 1.</summary>
     public int MaxAttempts { get; }
 
-    /// <summary>Maximum duration of an attempt, set by the client or by default by its job type (enforced by F020).</summary>
+    /// <summary>
+    /// Maximum duration of an attempt, set by the client or by default by its job type; null for no limit. Each attempt ends
+    /// at its <see cref="Deadline"/> at the latest (F020).
+    /// </summary>
     public TimeSpan? Timeout { get; }
 
     /// <summary>Free key/value pairs set by the client to classify the job; null when it gave none.</summary>
@@ -82,6 +85,14 @@ public sealed class Job
         _currentLeaseId is { } leaseId && CurrentAttempt is { } attempt
             ? new Lease(leaseId, attempt.WorkerId, _leaseExpiresAt!.Value)
             : null;
+
+    /// <summary>
+    /// Deadline of the running attempt: its start + <see cref="Timeout"/>. Its lease is never granted nor extended beyond it,
+    /// so that the attempt ends there at the latest (F020). Null without timeout or when the job is not
+    /// <see cref="JobStatus.Running"/>.
+    /// </summary>
+    public DateTimeOffset? Deadline =>
+        Status == JobStatus.Running && Timeout is { } timeout && CurrentAttempt is { } attempt ? attempt.StartedAt + timeout : null;
 
     /// <summary>Set when the client asks to cancel a running job; forwarded to the worker by the heartbeat.</summary>
     public bool CancelRequested { get; private set; }
@@ -141,7 +152,10 @@ public sealed class Job
         };
     }
 
-    /// <summary>Queued → Running: grants a new lease to a worker and starts a new attempt.</summary>
+    /// <summary>
+    /// Queued → Running: grants a new lease to a worker and starts a new attempt. The lease lasts <paramref name="duration"/>,
+    /// capped at the <see cref="Deadline"/> of the attempt.
+    /// </summary>
     public TransitionResult Lease(string workerId, DateTimeOffset now, TimeSpan duration)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(workerId);
@@ -157,13 +171,16 @@ public sealed class Job
         AttemptCount++;
         _attempts.Add(new Attempt(AttemptCount, leaseId, workerId, now));
         _currentLeaseId = leaseId;
-        _leaseExpiresAt = now + duration;
         Status = JobStatus.Running;
+        _leaseExpiresAt = CapAtDeadline(now + duration);
         StartedAt ??= now;
         return TransitionResult.Applied;
     }
 
-    /// <summary>Running → Running: extends the current lease to <paramref name="now"/> + <paramref name="duration"/> (never shortens it).</summary>
+    /// <summary>
+    /// Running → Running: extends the current lease to <paramref name="now"/> + <paramref name="duration"/>, capped at the
+    /// <see cref="Deadline"/> of the attempt (never shortens it).
+    /// </summary>
     public TransitionResult ExtendLease(LeaseId leaseId, DateTimeOffset now, TimeSpan duration)
     {
         Time.EnsureUtc(now, nameof(now));
@@ -174,7 +191,7 @@ public sealed class Job
             return LeaseMismatch(leaseId);
         }
 
-        var expiresAt = now + duration;
+        var expiresAt = CapAtDeadline(now + duration);
         if (expiresAt > lease.ExpiresAt)
         {
             _leaseExpiresAt = expiresAt;
@@ -264,7 +281,9 @@ public sealed class Job
     }
 
     /// <summary>
-    /// Ends a running attempt whose lease has expired (outcome <see cref="AttemptOutcome.LeaseExpired"/>):
+    /// Ends a running attempt whose lease has expired: outcome <see cref="AttemptOutcome.Timeout"/>, error
+    /// <see cref="ExecutionError.Timeout"/>, when the lease reached the <see cref="Deadline"/> of the attempt (F020);
+    /// otherwise <see cref="AttemptOutcome.LeaseExpired"/> (the worker went silent before it). Then the job becomes
     /// Cancelled if a cancellation was requested, otherwise Queued while attempts remain (available after the delay of
     /// <paramref name="retryPolicy"/>), Failed once they are exhausted. <c>draw</c> is a uniform random draw in [0, 1] for the
     /// jitter of the delay (<see cref="RetryPolicy.DelayAfter"/>).
@@ -286,8 +305,18 @@ public sealed class Job
                 $"The lease {lease.Id} of job {Id} expires at {lease.ExpiresAt:O}.");
         }
 
+        // The lease is capped at the deadline: it reaches it only when the attempt ran until its deadline.
+        var timedOut = Deadline is { } deadline && lease.ExpiresAt >= deadline;
         var retryDelay = retryPolicy.DelayAfter(AttemptCount, draw);
-        FinishAttempt(AttemptOutcome.LeaseExpired, ExecutionError.LeaseExpired, now);
+        if (timedOut)
+        {
+            FinishAttempt(AttemptOutcome.Timeout, ExecutionError.Timeout(Timeout!.Value), now);
+        }
+        else
+        {
+            FinishAttempt(AttemptOutcome.LeaseExpired, ExecutionError.LeaseExpired, now);
+        }
+
         var next = CancelRequested ? JobStatus.Cancelled
             : AttemptsRemain ? JobStatus.Queued
             : JobStatus.Failed;
@@ -333,6 +362,10 @@ public sealed class Job
                 : null;
         return lease is not null;
     }
+
+    /// <summary>The expiry <paramref name="expiresAt"/> of a lease of the running attempt, capped at its <see cref="Deadline"/>.</summary>
+    private DateTimeOffset CapAtDeadline(DateTimeOffset expiresAt) =>
+        Deadline is { } deadline && deadline < expiresAt ? deadline : expiresAt;
 
     private Attempt? FindAttempt(LeaseId leaseId) => _attempts.Find(attempt => attempt.LeaseId == leaseId);
 

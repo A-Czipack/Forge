@@ -136,14 +136,14 @@ internal sealed class WorkerProtocolHarness : IAsyncDisposable
         return workerId;
     }
 
-    /// <summary>Stores a queued job of the type, available now; returns it as stored.</summary>
-    public async Task<Job> SubmitAsync(string jobType, int maxAttempts = 3)
+    /// <summary>Stores a queued job of the type, available now, with the timeout given (none by default); returns it as stored.</summary>
+    public async Task<Job> SubmitAsync(string jobType, int maxAttempts = 3, TimeSpan? timeout = null)
     {
         var job = Job.Submit(
             JobType.Parse(jobType),
             JobTestData.Json("""{ "input": "artifact://in" }"""),
             maxAttempts,
-            timeout: null,
+            timeout,
             labels: null,
             ClientIds.Anonymous,
             idempotencyKey: null,
@@ -163,11 +163,11 @@ internal sealed class WorkerProtocolHarness : IAsyncDisposable
     }
 
     /// <summary>A new worker of a new job type, leasing a new job of that type.</summary>
-    public async Task<(string WorkerId, LeasedJob Job)> LeaseNewJobAsync(int maxAttempts = 3)
+    public async Task<(string WorkerId, LeasedJob Job)> LeaseNewJobAsync(int maxAttempts = 3, TimeSpan? timeout = null)
     {
         var jobType = NewJobType();
         var workerId = await RegisterAsync(jobType);
-        await SubmitAsync(jobType, maxAttempts);
+        await SubmitAsync(jobType, maxAttempts, timeout);
         return (workerId, await LeaseAsync(workerId));
     }
 

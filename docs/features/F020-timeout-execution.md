@@ -1,6 +1,6 @@
 # F020 — Timeout d'exécution par type et par job
 
-- **Statut** : Validée
+- **Statut** : Terminée
 - **Lot** : 2 — Fiabilité
 - **Dépend de** : F016, F017
 - **ADR liées** : [0005](../adr/0005-modele-pull-avec-bail.md), [0007](../adr/0007-semantique-at-least-once.md)
@@ -35,15 +35,15 @@ Borner la durée d'une tentative. Un handler bloqué (appel réseau sans délai,
 
 ## Critères d'acceptation
 
-- [ ] Étant donné un job de timeout 60 s et un bail de 30 s, quand des heartbeats arrivent à +20 s, +40 s et +55 s, alors `lease_expires_at` vaut +50 s, puis +60 s, puis reste +60 s (jamais au-delà de l'échéance).
-- [ ] Étant donné un job de timeout 10 s et un bail de 30 s, quand il est attribué, alors `lease_expires_at` = début + 10 s = `deadline`.
-- [ ] Étant donné une tentative dont l'échéance est passée, quand le worker envoie `CompleteJob`, alors `FAILED_PRECONDITION` et job inchangé ; un heartbeat renvoie son bail dans `lost`.
-- [ ] Étant donné une tentative dont l'échéance est passée et des tentatives restantes, quand le reaper passe, alors la tentative est `Timeout`, la dernière erreur `Timeout` et le job `Queued` avec `available_at` après backoff.
-- [ ] Étant donné la même situation sur la dernière tentative, alors le job est `Failed` avec la dernière erreur `Timeout` ; avec `cancel_requested`, il est `Cancelled`.
-- [ ] Étant donné un bail expiré avant l'échéance (worker muet), quand le reaper passe, alors l'issue reste `LeaseExpired`.
-- [ ] Étant donné un job sans timeout, alors ses baux sont prolongés sans limite comme avant F020.
-- [ ] Étant donné un worker SDK dont le handler dépasse l'échéance, alors son jeton est annulé et son slot libéré au plus tard à l'échéance (tolérance : un intervalle de heartbeat), sans `CompleteJob` ni `FailJob` envoyé.
-- [ ] Bout en bout : un `csv.transform` soumis avec `timeoutSeconds: 1` sur un gros fichier finit `Failed` après ses tentatives, chacune `Timeout`.
+- [x] Étant donné un job de timeout 60 s et un bail de 30 s, quand des heartbeats arrivent à +20 s, +40 s et +55 s, alors `lease_expires_at` vaut +50 s, puis +60 s, puis reste +60 s (jamais au-delà de l'échéance).
+- [x] Étant donné un job de timeout 10 s et un bail de 30 s, quand il est attribué, alors `lease_expires_at` = début + 10 s = `deadline`.
+- [x] Étant donné une tentative dont l'échéance est passée, quand le worker envoie `CompleteJob`, alors `FAILED_PRECONDITION` et job inchangé ; un heartbeat renvoie son bail dans `lost`.
+- [x] Étant donné une tentative dont l'échéance est passée et des tentatives restantes, quand le reaper passe, alors la tentative est `Timeout`, la dernière erreur `Timeout` et le job `Queued` avec `available_at` après backoff.
+- [x] Étant donné la même situation sur la dernière tentative, alors le job est `Failed` avec la dernière erreur `Timeout` ; avec `cancel_requested`, il est `Cancelled`.
+- [x] Étant donné un bail expiré avant l'échéance (worker muet), quand le reaper passe, alors l'issue reste `LeaseExpired`.
+- [x] Étant donné un job sans timeout, alors ses baux sont prolongés sans limite comme avant F020.
+- [x] Étant donné un worker SDK dont le handler dépasse l'échéance, alors son jeton est annulé et son slot libéré au plus tard à l'échéance (tolérance : un intervalle de heartbeat), sans `CompleteJob` ni `FailJob` envoyé.
+- [x] Bout en bout : un `csv.transform` soumis avec `timeoutSeconds: 1` sur un gros fichier finit `Failed` après ses tentatives, chacune `Timeout`.
 
 ## Hors périmètre
 
@@ -64,3 +64,12 @@ Borner la durée d'une tentative. Un handler bloqué (appel réseau sans délai,
   - **Réponse (décision utilisateur, 2026-12-11)** : proposition retenue, échéance stricte par plafonnement du bail. Un résultat arrivé après l'échéance est refusé même si le reaper n'est pas encore passé : comportement déterministe et testable, sans nouveau signal dans le protocole.
 - *Q2 — Un timeout consomme-t-il une tentative réessayable (2026-12-11)* ?
   - **Réponse (décision utilisateur, 2026-12-11)** : proposition retenue, oui, comme le prévoit l'architecture : `Timeout` est réessayable avec backoff, jusqu'à `maxAttempts`. Un client qui veut un seul essai soumet `maxAttempts: 1`.
+- *Q3 — Issue d'un bail expiré avant l'échéance mais conclu après elle (2026-12-11, implémentation)* : « `Timeout` si l'échéance de la tentative est atteinte » peut se lire à l'instant du passage du reaper (un worker muet dont le bail expire à +30 s pour une échéance à +60 s serait `Timeout` si le reaper passe à +62 s, `LeaseExpired` s'il passe à +35 s) ou au regard du bail.
+  - **Réponse (appliquée, à confirmer)** : au regard du bail. L'issue est `Timeout` quand le bail échu avait atteint l'échéance (le bail étant plafonné, c'est exactement le cas d'une tentative restée vivante jusqu'à son échéance), `LeaseExpired` sinon, quel que soit l'instant du passage : l'issue décrit la vraie cause et ne dépend pas de la cadence du reaper, ce qui suit l'esprit de Q1 (comportement déterministe) et le critère « bail expiré avant l'échéance ⇒ `LeaseExpired` ».
+
+## Notes d'implémentation
+
+- Domaine : `Job.Deadline` (échéance de la tentative `Running`, null sans timeout) ; `Lease`, `ExtendLease` plafonnent le bail par `CapAtDeadline` ; `ExpireLease` choisit `Timeout` quand `lease.ExpiresAt >= Deadline` (Q3). `ExecutionError.Timeout(timeout)` formate la durée en secondes, culture invariante. `AttemptOutcome.Timeout` est ajouté à l'énumération : le contrat OpenAPI (énumération `AttemptOutcome`) est régénéré. Pas de migration.
+- Reaper : `ExpiredLease` porte l'issue (`Outcome`) ; `LeaseReaper` journalise un timeout par un message dédié (`Warning`). `WorkerGrpcService` remplit `LeasedJob.deadline` depuis `Job.Deadline`.
+- SDK : le registre des baux garde, par bail, l'échéance sur l'horloge monotone (`received_at` + temps restant jusqu'à `deadline` lu sur l'horloge système à la réception, zéro si passé) et plafonne l'expiration locale à celle-ci ; à l'expiration, la raison d'arrêt est `Deadline` (« deadline reached ») si l'échéance est atteinte, `Expired` sinon. `JobContext::deadline()` rend un `Option<tokio::time::Instant>`.
+- Tests : domaine (`JobTimeoutTests`), protocole et reaper contre PostgreSQL (`ExecutionTimeoutTests`), SDK avec le faux Control Plane, qui plafonne ses baux comme le vrai (`tests/timeout.rs`), bout en bout (`csv.transform` sur le CSV d'environ 570 Mo, `timeoutSeconds: 1`, `maxAttempts: 2` : deux tentatives `Timeout`, job `Failed`).

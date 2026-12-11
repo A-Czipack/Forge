@@ -9,6 +9,8 @@
 //!   Control Plane cannot be reached, cancels its handler and drops its outcome;
 //! - cancellation of a job by its client: the handler's token is cancelled and the handler
 //!   has `FORGE_CANCEL_GRACE` to return before it is abandoned;
+//! - execution timeout: at the deadline of an attempt ([`JobContext::deadline`]), its handler
+//!   is cancelled and dropped, and nothing is reported (the Control Plane ends it in timeout);
 //! - report of the outcome (`CompleteJob` / `FailJob`), retried with backoff on transient
 //!   failures while the lease runs;
 //! - reconnection with backoff, at startup or later, and new registration if the Control Plane

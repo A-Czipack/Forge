@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use anyhow::anyhow;
 use forge_proto::forge::v1::worker_service_client::WorkerServiceClient;
@@ -535,12 +535,13 @@ impl Worker {
             let _slot = permit;
             let cancellation = self.stop.child_token();
             let expires_at = received_at + self.timings().lease_duration;
+            let deadline = local_deadline(job.deadline, received_at, SystemTime::now());
             let handler_cancellation =
                 self.leases
-                    .insert(&job.lease_id, expires_at, cancellation.clone());
+                    .insert(&job.lease_id, expires_at, deadline, cancellation.clone());
             info!("attempt started");
             match self
-                .execute(&job, &cancellation, handler_cancellation)
+                .execute(&job, deadline, &cancellation, handler_cancellation)
                 .await
             {
                 Ok(outcome) => self.report(&job, outcome, &cancellation).await,
@@ -553,12 +554,13 @@ impl Worker {
     }
 
     /// Runs the handler in a task of its own, until it ends or the attempt is stopped (lease
-    /// lost or expired, worker stopping): the handler is then dropped. Once the client cancels
+    /// lost or expired, deadline reached, worker stopping): the handler is then dropped. Once the client cancels
     /// the job, the handler has the cancel grace to return; beyond, it is dropped and the
     /// attempt fails with the retryable code `cancel_grace_exceeded`, reported as cancelled.
     async fn execute(
         &self,
         job: &LeasedJob,
+        deadline: Option<Instant>,
         cancellation: &CancellationToken,
         handler_cancellation: CancellationToken,
     ) -> Result<Result<Value, JobError>, StopReason> {
@@ -579,6 +581,7 @@ impl Worker {
             job_type: job.job_type.clone(),
             attempt: job.attempt,
             lease_id: job.lease_id.clone(),
+            deadline,
             cancellation: handler_cancellation.clone(),
             artifacts: self.artifacts.for_job(&job.job_id),
         };
@@ -613,9 +616,16 @@ impl Worker {
                 }
                 () = sleep_until(expires_at) => {
                     if self.has_expired(&job.lease_id) {
-                        self.leases.stop(&job.lease_id, StopReason::Expired);
+                        // The lease is capped at the deadline: nothing is reported, the Control
+                        // Plane ends the attempt in timeout.
+                        let reason = if self.leases.reached_deadline(&job.lease_id, Instant::now()) {
+                            StopReason::Deadline
+                        } else {
+                            StopReason::Expired
+                        };
+                        self.leases.stop(&job.lease_id, reason);
                         task.abort();
-                        return Err(StopReason::Expired);
+                        return Err(reason);
                     }
                 }
                 // Until the client cancels the job, wakes up when it does (the token of the
@@ -856,6 +866,18 @@ impl Worker {
     }
 }
 
+/// The deadline of a lease on the monotonic clock: `received_at` plus the time left, at
+/// `now`, until the `deadline` sent by the Control Plane (none if already passed). The clock of
+/// the worker may differ from the Control Plane's: the Control Plane decides the timeout anyway.
+fn local_deadline(
+    deadline: Option<prost_types::Timestamp>,
+    received_at: Instant,
+    now: SystemTime,
+) -> Option<Instant> {
+    let deadline = SystemTime::try_from(deadline?).ok()?;
+    Some(received_at + deadline.duration_since(now).unwrap_or_default())
+}
+
 /// The `FailJob` of an error. Once the client cancelled the job, a retryable error confirms the
 /// cancellation (`CANCELLED`, its code kept); a fatal one stays a real error.
 fn fail_request(lease_id: &str, error: &JobError, cancel_requested: bool) -> FailJobRequest {
@@ -1021,6 +1043,22 @@ mod tests {
         assert_eq!(cancelled.error_message, "stopped at line 2048");
         assert_eq!(fatal.kind(), FailureKind::Fatal);
         assert_eq!(fatal.error_code, "malformed_csv");
+    }
+
+    #[test]
+    fn converts_the_deadline_to_the_time_left_on_the_monotonic_clock() {
+        let received_at = Instant::now();
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let at = |offset: Duration| Some(prost_types::Timestamp::from(now + offset));
+
+        assert_eq!(local_deadline(None, received_at, now), None);
+        assert_eq!(
+            local_deadline(at(Duration::from_secs(60)), received_at, now),
+            Some(received_at + Duration::from_secs(60))
+        );
+        // Already passed (or clocks apart): the attempt stops at once.
+        let passed = Some(prost_types::Timestamp::from(now - Duration::from_secs(5)));
+        assert_eq!(local_deadline(passed, received_at, now), Some(received_at));
     }
 
     #[test]

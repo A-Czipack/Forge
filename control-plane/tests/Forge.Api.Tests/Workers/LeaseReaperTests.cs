@@ -36,7 +36,7 @@ public sealed class LeaseReaperTests(ForgeApiDatabaseFactory factory)
         var passAt = harness.Clock.UtcNow;
         var expired = Assert.Single(await harness.ReapAsync());
 
-        Assert.Equal(new ExpiredLease(submitted.Id, LeaseIdOf(first), gone, 1, JobStatus.Queued), expired);
+        Assert.Equal(new ExpiredLease(submitted.Id, LeaseIdOf(first), gone, 1, JobStatus.Queued, AttemptOutcome.LeaseExpired), expired);
         var job = await harness.LoadJobAsync(first.JobId);
         Assert.Equal(JobStatus.Queued, job.Status);
         Assert.Equal(passAt + WorkerProtocolHarness.FirstRetryDelay, job.AvailableAt);

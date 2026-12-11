@@ -9,4 +9,7 @@ public enum AttemptOutcome
     Fatal,
     Cancelled,
     LeaseExpired,
+
+    /// <summary>The attempt reached its deadline (start + timeout of the job) before the worker reported an outcome (F020).</summary>
+    Timeout,
 }

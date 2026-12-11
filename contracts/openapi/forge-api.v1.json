@@ -610,7 +610,8 @@
           "Retryable",
           "Fatal",
           "Cancelled",
-          "LeaseExpired"
+          "LeaseExpired",
+          "Timeout"
         ],
         "description": "Outcome of an Attempt."
       },

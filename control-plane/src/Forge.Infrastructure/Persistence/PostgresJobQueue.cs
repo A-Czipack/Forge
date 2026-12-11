@@ -126,7 +126,7 @@ internal sealed class PostgresJobQueue(ForgeDbContext db, IClock clock, JobNotif
                 throw new InvalidOperationException($"The lease of job {job.Id} could not be expired: {result.Error!.Message}");
             }
 
-            expired.Add(new ExpiredLease(job.Id, lease.Id, lease.WorkerId, attempt, job.Status));
+            expired.Add(new ExpiredLease(job.Id, lease.Id, lease.WorkerId, attempt, job.Status, job.Attempts[^1].Outcome));
         }
 
         await db.SaveChangesAsync(cancellationToken);

@@ -7,7 +7,7 @@ stateDiagram-v2
     [*] --> Queued : soumission acceptée
     Queued --> Running : bail accordé à un worker
     Running --> Succeeded : CompleteJob (bail valide)
-    Running --> Queued : échec réessayable / bail expiré<br/>(tentatives restantes, après backoff)
+    Running --> Queued : échec réessayable / bail expiré / timeout<br/>(tentatives restantes, après backoff)
     Running --> Failed : échec définitif / tentatives épuisées
     Queued --> Cancelled : annulation
     Running --> Cancelled : annulation confirmée par le worker<br/>ou bail expiré après demande d'annulation
@@ -27,7 +27,7 @@ stateDiagram-v2
 Règles :
 
 - Seul le Control Plane effectue les transitions, via les méthodes du domaine (`Forge.Domain`).
-- Toute transition depuis `Running` déclenchée par un worker exige un `lease_id` correspondant à la tentative courante et non expiré (**fencing**). Sinon : rejet (`FAILED_PRECONDITION`), le worker abandonne le résultat.
+- Toute transition depuis `Running` déclenchée par un worker exige un `lease_id` correspondant à la tentative courante et non expiré (**fencing**). Sinon : rejet (`FAILED_PRECONDITION`), le worker abandonne le résultat. Le bail d'une tentative ne dépasse jamais son échéance (§6, F020).
 - Un état terminal est définitif. La relance manuelle d'un job `Failed` (F018, `POST /jobs/{id}/retry`) ne le rouvre pas : elle crée un nouveau job `Queued`, lié à l'original par `retryOf`, avec ses propres tentatives.
 - `cancel_requested` est un drapeau, pas un statut : il est posé sur un job `Running` et transmis au worker par le heartbeat.
 - Rejouer `CompleteJob` / `FailJob` avec le `lease_id` et l'issue déjà appliqués est accepté sans effet (idempotence) ; avec une autre issue, c'est un rejet de fencing.
@@ -35,7 +35,7 @@ Règles :
 ## 2. Tentatives et retries
 
 - `max_attempts` (défaut 3) est fixé à la soumission, borné par la configuration du `JobType`.
-- Backoff exponentiel avec gigue (F017) : toute remise en file après l'échec de la tentative `n` (`FailJob RETRYABLE`, bail expiré, timeout en F020) fixe `available_at` = instant de l'échec + `delay`, avec
+- Backoff exponentiel avec gigue (F017) : toute remise en file après l'échec de la tentative `n` (`FailJob RETRYABLE`, bail expiré, timeout) fixe `available_at` = instant de l'échec + `delay`, avec
 
   `delay = min(base × 2^(n−1), max) × (1 + u)`, `u` tiré uniformément dans [−gigue, +gigue].
 
@@ -44,7 +44,7 @@ Règles :
 - Un job en attente de backoff est `Queued` : il n'est pas attribué avant `available_at`, puis au plus 1 s après (re-scan de `LeaseJobs`) ; il s'annule comme tout job `Queued`. `GET /jobs/{id}` expose cet instant (`availableAt`).
 - Pas de délai quand le job ne repart pas : `FATAL`, tentatives épuisées, annulation.
 - Un échec peut être marqué **non réessayable** par le worker (ex. payload invalide) : passage direct en `Failed`.
-- Un bail expiré compte comme une tentative échouée (cause `LeaseExpired`).
+- Un bail expiré compte comme une tentative échouée (cause `LeaseExpired`), un timeout aussi (cause `Timeout`, §6).
 
 ## 3. Séquence nominale
 
@@ -111,4 +111,10 @@ Côté SDK ([execution-plane.md §4](execution-plane.md#4-boucle-dexécution-du-
 
 ## 6. Timeout d'exécution
 
-`timeout` (par `JobType`, surchargeable à la soumission) : au-delà, le Control Plane traite le job comme une annulation interne, puis comme un échec réessayable `Timeout`.
+`timeout` (par `JobType`, surchargeable à la soumission ; aucun par défaut) borne la durée de **chaque tentative** (F020). Son échéance (`Job.Deadline`) = début de la tentative + `timeout`, transmise au worker dans `LeasedJob.deadline` ; un job sans timeout n'a pas d'échéance.
+
+- **Échéance stricte** (décision Q1 de F020) : `Job.Lease` et `Job.ExtendLease` plafonnent `lease_expires_at` à l'échéance. Après elle, le bail est échu pour tout appel du worker : `Heartbeat` ⇒ `lease_id` dans `lost`, `CompleteJob` / `FailJob` ⇒ `FAILED_PRECONDITION`, résultat abandonné, même si le reaper n'est pas encore passé. Pas d'annulation transmise au worker ni de nouveau signal dans le protocole.
+- **Conclusion par le reaper** (F016) : `Job.ExpireLease` conclut la tentative par l'issue `Timeout` (erreur `Timeout`, « The attempt exceeded its timeout of N s. », qui devient la dernière erreur du job) quand le bail échu avait atteint l'échéance, par `LeaseExpired` sinon : un worker muet dont le bail expire avant l'échéance reste `LeaseExpired`, même si le reaper passe après l'échéance. Puis, comme un échec réessayable (décision Q2 de F020) : `Cancelled` si une annulation a été demandée, sinon `Queued` après backoff (§2) s'il reste des tentatives, sinon `Failed`. Un client qui veut un seul essai soumet `maxAttempts: 1`.
+- Il n'y a pas de tâche dédiée : le bail étant plafonné, l'échéance est toujours ≥ `lease_expires_at` et la requête du reaper la couvre.
+- Côté SDK ([execution-plane.md §4](execution-plane.md#4-boucle-dexécution-du-sdk)) : à l'échéance, le jeton du handler est annulé, sa tâche et son résultat abandonnés, le slot libéré, sans rien envoyer.
+- Hors périmètre : timeout global d'un job toutes tentatives confondues.

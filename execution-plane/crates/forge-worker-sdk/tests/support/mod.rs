@@ -71,6 +71,8 @@ pub struct Lease {
     pub job_id: String,
     pub worker_id: String,
     pub expires_at: Instant,
+    /// Deadline of the attempt, for a job with a timeout: the lease never goes beyond it.
+    pub deadline: Option<Instant>,
     pub lost: bool,
     /// Set by [`FakeControlPlane::cancel`]: returned in `cancel_requested` by each heartbeat
     /// that extends the lease.
@@ -90,6 +92,7 @@ struct QueuedJob {
     job_id: String,
     job_type: String,
     payload: prost_types::Struct,
+    timeout: Option<Duration>,
 }
 
 /// What the fake received and holds.
@@ -259,6 +262,16 @@ impl FakeControlPlane {
 
     /// Queues a job; returns its id.
     pub fn enqueue(&self, job_type: &str, payload: Value) -> String {
+        self.enqueue_with_timeout(job_type, payload, None)
+    }
+
+    /// Queues a job whose attempts have the timeout given; returns its id.
+    pub fn enqueue_with_timeout(
+        &self,
+        job_type: &str,
+        payload: Value,
+        timeout: Option<Duration>,
+    ) -> String {
         let job_id = self.shared.next_id();
         let Value::Object(payload) = payload else {
             panic!("a payload is a JSON object");
@@ -269,6 +282,7 @@ impl FakeControlPlane {
                 job_id: job_id.clone(),
                 job_type: job_type.to_owned(),
                 payload,
+                timeout,
             });
         });
         job_id
@@ -514,7 +528,9 @@ impl WorkerService for FakeService {
                             && lease.expires_at > now
                             && lease.worker_id == request.worker_id =>
                     {
-                        lease.expires_at = now + lease_duration;
+                        lease.expires_at = lease
+                            .expires_at
+                            .max(cap(now + lease_duration, lease.deadline));
                         extended = true;
                         if lease.cancel_requested {
                             cancel_requested.push(lease_id.clone());
@@ -591,12 +607,15 @@ impl FakeService {
                     break;
                 };
                 let lease_id = self.shared.next_id();
+                let (now, system_now) = (Instant::now(), SystemTime::now());
+                let deadline = job.timeout.map(|timeout| now + timeout);
                 state.leases.insert(
                     lease_id.clone(),
                     Lease {
                         job_id: job.job_id.clone(),
                         worker_id: request.worker_id.clone(),
-                        expires_at: Instant::now() + lease_duration,
+                        expires_at: cap(now + lease_duration, deadline),
+                        deadline,
                         lost: false,
                         cancel_requested: false,
                         outcome: None,
@@ -608,9 +627,14 @@ impl FakeService {
                     lease_id,
                     attempt: 1,
                     lease_expires_at: Some(prost_types::Timestamp::from(
-                        SystemTime::now() + lease_duration,
+                        system_now
+                            + job
+                                .timeout
+                                .map_or(lease_duration, |t| t.min(lease_duration)),
                     )),
-                    deadline: None,
+                    deadline: job
+                        .timeout
+                        .map(|timeout| prost_types::Timestamp::from(system_now + timeout)),
                     payload: Some(job.payload),
                     trace_context: HashMap::new(),
                 });
@@ -817,6 +841,11 @@ pub async fn eventually<T>(what: &str, check: impl Fn() -> Option<T>) -> T {
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+}
+
+/// `expires_at`, never beyond `deadline`, as the Control Plane caps a lease (F020).
+fn cap(expires_at: Instant, deadline: Option<Instant>) -> Instant {
+    deadline.map_or(expires_at, |deadline| expires_at.min(deadline))
 }
 
 fn init_tracing() {

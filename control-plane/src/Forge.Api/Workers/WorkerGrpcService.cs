@@ -246,8 +246,8 @@ internal sealed partial class WorkerGrpcService(
             Attempt = (uint)attempt.Number,
             LeaseExpiresAt = Timestamp.FromDateTimeOffset(lease.ExpiresAt),
 
-            // Execution deadline of the attempt, when the job has a timeout (enforced by F020).
-            Deadline = job.Timeout is { } timeout ? Timestamp.FromDateTimeOffset(attempt.StartedAt + timeout) : null,
+            // Execution deadline of the attempt, when the job has a timeout: the lease never goes beyond it (F020).
+            Deadline = job.Deadline is { } deadline ? Timestamp.FromDateTimeOffset(deadline) : null,
             Payload = Struct.Parser.ParseJson(job.Payload.GetRawText()),
 
             // trace_context stays empty until the trace context is stored with the job (F024).

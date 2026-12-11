@@ -84,7 +84,7 @@ public sealed class MvpScenarioTests(ForgeEnvironment environment) : IClassFixtu
 
     private const int ReferenceRows = 6;
 
-    /// <summary>Rows of the large CSV of the cancellation: about 570 MB, several seconds of work for a worker.</summary>
+    /// <summary>Rows of the large CSV of the cancellation and the timeout: about 570 MB, several seconds of work for a worker.</summary>
     private const long LargeCsvRows = 16L << 20;
 
     [Fact(Skip = ForgeEnvironment.SkipReason, SkipUnless = nameof(ForgeEnvironment.IsEnabled), SkipType = typeof(ForgeEnvironment))]
@@ -161,6 +161,27 @@ public sealed class MvpScenarioTests(ForgeEnvironment environment) : IClassFixtu
         Assert.Equal("cancelled", attempt.GetProperty("error").GetProperty("code").GetString());
     }
 
+    [Fact(Skip = ForgeEnvironment.SkipReason, SkipUnless = nameof(ForgeEnvironment.IsEnabled), SkipType = typeof(ForgeEnvironment))]
+    public async Task A_job_whose_attempts_exceed_their_timeout_fails_after_its_attempts_each_in_timeout()
+    {
+        var input = await UploadLargeCsvAsync();
+
+        // Each attempt is stopped at its deadline, concluded by the reaper (every 5 s), then retried after the backoff (5 s).
+        var id = await SubmitAsync(new JsonObject { ["input"] = input }, timeoutSeconds: 1, maxAttempts: 2);
+        var job = (await WaitForTerminalStatusAsync([id]))[id];
+
+        Assert.True(job.GetProperty("status").GetString() == "Failed", job.GetRawText());
+        Assert.Equal(JsonValueKind.Null, job.GetProperty("result").ValueKind);
+        Assert.Equal("Timeout", job.GetProperty("error").GetProperty("code").GetString());
+        var attempts = job.GetProperty("attempts").EnumerateArray().ToList();
+        Assert.Equal(2, attempts.Count);
+        Assert.All(attempts, attempt =>
+        {
+            Assert.Equal("Timeout", attempt.GetProperty("outcome").GetString());
+            Assert.Equal("Timeout", attempt.GetProperty("error").GetProperty("code").GetString());
+        });
+    }
+
     /// <summary>Uploads a generated CSV of <see cref="LargeCsvRows"/> rows and returns its reference.</summary>
     private async Task<string> UploadLargeCsvAsync()
     {
@@ -212,9 +233,18 @@ public sealed class MvpScenarioTests(ForgeEnvironment environment) : IClassFixtu
         return artifact.GetProperty("uri").GetString()!;
     }
 
-    private async Task<Guid> SubmitAsync(JsonObject payload)
+    private async Task<Guid> SubmitAsync(JsonObject payload, int? timeoutSeconds = null, int? maxAttempts = null)
     {
         var body = new JsonObject { ["type"] = JobType, ["payload"] = payload };
+        if (timeoutSeconds is { } timeout)
+        {
+            body["timeoutSeconds"] = timeout;
+        }
+
+        if (maxAttempts is { } attempts)
+        {
+            body["maxAttempts"] = attempts;
+        }
 
         using var response = await environment.Api.PostAsJsonAsync("/api/v1/jobs", body, _cancellationToken);
 
