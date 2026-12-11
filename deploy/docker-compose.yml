@@ -5,7 +5,7 @@
 #
 # The end-to-end test (F015, control-plane/tests/Forge.EndToEnd) starts this file under its own
 # project name, with two CSV workers (--scale forge-worker-csv=2) and ephemeral host ports
-# (FORGE_API_PORT=0, FORGE_POSTGRES_PORT=0), and heartbeats every second (FORGE_HEARTBEAT_INTERVAL).
+# (FORGE_API_PORT=0, FORGE_POSTGRES_PORT=0), and heartbeats every 250 ms (FORGE_HEARTBEAT_INTERVAL).
 #
 # Defaults are local development values: override them in deploy/.env (see .env.example).
 name: forge

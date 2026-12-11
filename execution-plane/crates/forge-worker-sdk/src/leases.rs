@@ -1,7 +1,7 @@
 //! Leases held by the worker, shared by the heartbeat task and the job tasks.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -30,6 +30,79 @@ impl StopReason {
     }
 }
 
+/// Longest progress message sent, in characters: a longer one is truncated.
+pub(crate) const MAX_PROGRESS_MESSAGE_CHARS: usize = 512;
+
+/// A progress of an attempt, as sent in a heartbeat (`LeaseProgress`), already normalized: a
+/// fraction in [0, 1], a message of at most [`MAX_PROGRESS_MESSAGE_CHARS`] characters, at least
+/// one of them.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Progress {
+    pub fraction: Option<f32>,
+    pub message: Option<String>,
+}
+
+impl Progress {
+    /// The progress reported by a handler, normalized: a NaN fraction is ignored, another one
+    /// is brought back into [0, 1], a message too long is truncated without cutting a
+    /// character. `None` when nothing is left.
+    pub fn new(fraction: f32, message: Option<String>) -> Option<Self> {
+        let fraction = (!fraction.is_nan()).then(|| fraction.clamp(0.0, 1.0));
+        let message = message.map(truncate);
+        (fraction.is_some() || message.is_some()).then_some(Self { fraction, message })
+    }
+}
+
+/// `message`, cut after [`MAX_PROGRESS_MESSAGE_CHARS`] characters.
+fn truncate(mut message: String) -> String {
+    if let Some((end, _)) = message.char_indices().nth(MAX_PROGRESS_MESSAGE_CHARS) {
+        message.truncate(end);
+    }
+    message
+}
+
+#[derive(Debug, Default)]
+struct ProgressState {
+    /// Latest progress reported by the handler.
+    latest: Option<Progress>,
+    /// Progress carried by the last heartbeat that kept the lease.
+    accepted: Option<Progress>,
+}
+
+/// The progress of an attempt, shared by its handler, which reports it
+/// ([`JobContext::report_progress`](crate::JobContext::report_progress)), and by the heartbeat,
+/// which sends it. Only the latest one is kept: reporting costs a lock, no call.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ProgressCell(Arc<Mutex<ProgressState>>);
+
+impl ProgressCell {
+    /// Records `progress` as the latest one, in place of the previous one.
+    pub fn report(&self, progress: Progress) {
+        self.lock().latest = Some(progress);
+    }
+
+    /// The latest progress, if it differs from the one of the last heartbeat that kept the
+    /// lease: what the next heartbeat sends.
+    pub fn pending(&self) -> Option<Progress> {
+        let state = self.lock();
+        state
+            .latest
+            .as_ref()
+            .filter(|latest| state.accepted.as_ref() != Some(*latest))
+            .cloned()
+    }
+
+    /// Records that a heartbeat carrying `progress` kept the lease: it is not sent again.
+    pub fn accept(&self, progress: Progress) {
+        self.lock().accepted = Some(progress);
+    }
+
+    fn lock(&self) -> MutexGuard<'_, ProgressState> {
+        // Each update is a single assignment: the state stays consistent after a panic.
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 #[derive(Debug)]
 struct Lease {
     /// Instant the lease expires at, as far as the worker knows. Estimated on the monotonic
@@ -49,6 +122,8 @@ struct Lease {
     handler_cancellation: CancellationToken,
     /// Instant a heartbeat first returned the lease in `cancel_requested`.
     cancel_requested_at: Option<Instant>,
+    /// Progress reported by the handler.
+    progress: ProgressCell,
 }
 
 /// The leases of the attempts in progress, by lease id.
@@ -60,15 +135,16 @@ pub(crate) struct LeaseRegistry {
 impl LeaseRegistry {
     /// Holds a new lease expiring at `expires_at`, capped at the `deadline` of its attempt if
     /// it has one, stopped with `cancellation`; returns the token of its handler, a child of
-    /// `cancellation`.
+    /// `cancellation`, and the cell where the handler reports its progress.
     pub fn insert(
         &self,
         lease_id: &str,
         expires_at: Instant,
         deadline: Option<Instant>,
         cancellation: CancellationToken,
-    ) -> CancellationToken {
+    ) -> (CancellationToken, ProgressCell) {
         let handler_cancellation = cancellation.child_token();
+        let progress = ProgressCell::default();
         self.lock().insert(
             lease_id.to_owned(),
             Lease {
@@ -78,18 +154,30 @@ impl LeaseRegistry {
                 stop_reason: None,
                 handler_cancellation: handler_cancellation.clone(),
                 cancel_requested_at: None,
+                progress: progress.clone(),
             },
         );
-        handler_cancellation
+        (handler_cancellation, progress)
     }
 
     pub fn remove(&self, lease_id: &str) {
         self.lock().remove(lease_id);
     }
 
-    /// Lease ids to send in a heartbeat.
-    pub fn lease_ids(&self) -> Vec<String> {
-        self.lock().keys().cloned().collect()
+    /// What to send in a heartbeat: each lease id, with the progress of its attempt when it
+    /// changed since the last heartbeat that kept the lease.
+    pub fn heartbeat(&self) -> Vec<(String, Option<Progress>)> {
+        self.lock()
+            .iter()
+            .map(|(lease_id, lease)| (lease_id.clone(), lease.progress.pending()))
+            .collect()
+    }
+
+    /// Records that a heartbeat carrying `progress` kept a lease.
+    pub fn accept_progress(&self, lease_id: &str, progress: Progress) {
+        if let Some(lease) = self.lock().get(lease_id) {
+            lease.progress.accept(progress);
+        }
     }
 
     /// Pushes the expiry of a lease back to `expires_at` (never earlier), capped at its
@@ -266,7 +354,7 @@ mod tests {
     fn stopping_a_lease_cancels_the_token_of_its_handler_too() {
         let registry = LeaseRegistry::default();
         let token = CancellationToken::new();
-        let handler_token = registry.insert("a", Instant::now(), None, token.clone());
+        let (handler_token, _) = registry.insert("a", Instant::now(), None, token.clone());
 
         registry.stop("a", StopReason::Shutdown);
 
@@ -278,7 +366,7 @@ mod tests {
     fn a_cancel_request_cancels_the_handler_token_only_once_and_keeps_the_first_instant() {
         let registry = LeaseRegistry::default();
         let token = CancellationToken::new();
-        let handler_token = registry.insert("a", Instant::now(), None, token.clone());
+        let (handler_token, _) = registry.insert("a", Instant::now(), None, token.clone());
         let first = Instant::now();
 
         assert!(registry.request_cancel("a", first));
@@ -299,6 +387,101 @@ mod tests {
 
         registry.remove("a");
 
-        assert_eq!(registry.lease_ids(), vec!["b".to_owned()]);
+        assert_eq!(registry.heartbeat(), vec![("b".to_owned(), None)]);
+    }
+
+    fn progress(fraction: Option<f32>, message: Option<&str>) -> Progress {
+        Progress {
+            fraction,
+            message: message.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn a_progress_is_normalized() {
+        assert_eq!(
+            Progress::new(0.42, Some("step 2".to_owned())),
+            Some(progress(Some(0.42), Some("step 2")))
+        );
+        assert_eq!(Progress::new(1.5, None), Some(progress(Some(1.0), None)));
+        assert_eq!(Progress::new(-0.2, None), Some(progress(Some(0.0), None)));
+        assert_eq!(
+            Progress::new(f32::INFINITY, None),
+            Some(progress(Some(1.0), None))
+        );
+        assert_eq!(
+            Progress::new(f32::NAN, Some(String::new())),
+            Some(progress(None, Some("")))
+        );
+        assert_eq!(Progress::new(f32::NAN, None), None);
+    }
+
+    #[test]
+    fn a_progress_message_is_truncated_without_cutting_a_character() {
+        let long = "é".repeat(600);
+        let truncated = Progress::new(0.5, Some(long))
+            .and_then(|progress| progress.message)
+            .unwrap_or_default();
+        assert_eq!(truncated.chars().count(), MAX_PROGRESS_MESSAGE_CHARS);
+        assert_eq!(truncated.len(), 2 * MAX_PROGRESS_MESSAGE_CHARS);
+
+        let exact = "a".repeat(MAX_PROGRESS_MESSAGE_CHARS);
+        assert_eq!(
+            Progress::new(0.5, Some(exact.clone())).and_then(|progress| progress.message),
+            Some(exact)
+        );
+    }
+
+    #[test]
+    fn only_the_latest_progress_is_sent_and_only_until_a_heartbeat_keeps_the_lease() {
+        let registry = LeaseRegistry::default();
+        let (_, cell) = registry.insert("a", Instant::now(), None, CancellationToken::new());
+        assert_eq!(registry.heartbeat(), vec![("a".to_owned(), None)]);
+
+        for n in 1..=1000 {
+            cell.report(progress(Some(n as f32 / 1000.0), Some("step")));
+        }
+        let sent = progress(Some(1.0), Some("step"));
+        assert_eq!(
+            registry.heartbeat(),
+            vec![("a".to_owned(), Some(sent.clone()))]
+        );
+
+        // Not accepted yet (heartbeat failed): sent again.
+        assert_eq!(
+            registry.heartbeat(),
+            vec![("a".to_owned(), Some(sent.clone()))]
+        );
+
+        registry.accept_progress("a", sent.clone());
+        assert_eq!(registry.heartbeat(), vec![("a".to_owned(), None)]);
+
+        // The same progress reported again is no change.
+        cell.report(sent.clone());
+        assert_eq!(registry.heartbeat(), vec![("a".to_owned(), None)]);
+
+        cell.report(progress(Some(1.0), Some("done")));
+        assert_eq!(
+            registry.heartbeat(),
+            vec![("a".to_owned(), Some(progress(Some(1.0), Some("done"))))]
+        );
+    }
+
+    #[test]
+    fn a_progress_reported_while_a_heartbeat_is_in_flight_is_sent_by_the_next_one() {
+        let registry = LeaseRegistry::default();
+        let (_, cell) = registry.insert("a", Instant::now(), None, CancellationToken::new());
+        cell.report(progress(Some(0.1), None));
+        let sent = registry.heartbeat().remove(0).1;
+
+        cell.report(progress(Some(0.2), None));
+        if let Some(sent) = sent {
+            registry.accept_progress("a", sent);
+        }
+
+        assert_eq!(
+            registry.heartbeat(),
+            vec![("a".to_owned(), Some(progress(Some(0.2), None)))]
+        );
     }
 }

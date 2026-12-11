@@ -1,17 +1,20 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 
 namespace Forge.EndToEnd;
 
 /// <summary>
 /// End-to-end scenario of the MVP (F015): a CSV uploaded through the REST API, transformed by the
 /// CSV workers of the deployment, and the outputs downloaded; then a job whose payload is invalid,
-/// and a job cancelled while a worker transforms a large file (F019).
+/// a job cancelled while a worker transforms a large file (F019), a job whose attempts exceed
+/// their timeout (F020), and the progress of a large transformation (F021).
 /// </summary>
 public sealed class MvpScenarioTests(ForgeEnvironment environment) : IClassFixture<ForgeEnvironment>
 {
@@ -180,6 +183,62 @@ public sealed class MvpScenarioTests(ForgeEnvironment environment) : IClassFixtu
             Assert.Equal("Timeout", attempt.GetProperty("outcome").GetString());
             Assert.Equal("Timeout", attempt.GetProperty("error").GetProperty("code").GetString());
         });
+    }
+
+    [Fact(Skip = ForgeEnvironment.SkipReason, SkipUnless = nameof(ForgeEnvironment.IsEnabled), SkipType = typeof(ForgeEnvironment))]
+    public async Task The_progress_of_a_large_transformation_grows_between_two_reads_with_the_rows_read()
+    {
+        var input = await UploadLargeCsvAsync();
+        var id = await SubmitAsync(new JsonObject { ["input"] = input });
+        await WaitForStatusAsync(id, "Running");
+
+        var first = await WaitForProgressAsync(id);
+        await Task.Delay(2.5 * ForgeEnvironment.HeartbeatInterval, _cancellationToken);
+        var job = await environment.Api.GetFromJsonAsync<JsonElement>($"/api/v1/jobs/{id}", _cancellationToken);
+        var second = job.GetProperty("progress");
+
+        // Still running, or done in the meantime: its last progress stays visible.
+        Assert.True(job.GetProperty("status").GetString() is "Running" or "Succeeded", job.GetRawText());
+        Assert.True(
+            second.GetProperty("value").GetSingle() > first.GetProperty("value").GetSingle(),
+            $"First read: {first}, second read: {second}");
+        Assert.True(RowsRead(second) > RowsRead(first), $"First read: {first}, second read: {second}");
+        Assert.True(
+            second.GetProperty("updatedAt").GetDateTimeOffset() > first.GetProperty("updatedAt").GetDateTimeOffset(),
+            $"First read: {first}, second read: {second}");
+
+        // Frees the worker for the other tests.
+        using var cancel = await environment.Api.PostAsync($"/api/v1/jobs/{id}/cancel", content: null, _cancellationToken);
+        await WaitForTerminalStatusAsync([id]);
+    }
+
+    /// <summary>The rows read of a progress of the CSV worker, from its message <c>"&lt;n&gt; rows read"</c>.</summary>
+    private static long RowsRead(JsonElement progress)
+    {
+        var message = progress.GetProperty("message").GetString() ?? string.Empty;
+        var match = Regex.Match(message, @"^(\d+) rows read$", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+        Assert.True(match.Success, $"Unexpected progress message: '{message}'.");
+        return long.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>Polls the job until it has a progress, within <see cref="_completionTimeout"/>; returns it.</summary>
+    private async Task<JsonElement> WaitForProgressAsync(Guid id)
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (true)
+        {
+            var job = await environment.Api.GetFromJsonAsync<JsonElement>($"/api/v1/jobs/{id}", _cancellationToken);
+            var progress = job.GetProperty("progress");
+            if (progress.ValueKind == JsonValueKind.Object)
+            {
+                Assert.True(job.GetProperty("status").GetString() == "Running", $"Job {id} ended before a second read: {job}");
+                return progress;
+            }
+
+            Assert.False(IsTerminal(job), $"Job {id} ended without progress: {job}");
+            Assert.True(stopwatch.Elapsed < _completionTimeout, $"Job {id} has no progress within {_completionTimeout.TotalSeconds} s: {job}");
+            await Task.Delay(_pollInterval, _cancellationToken);
+        }
     }
 
     /// <summary>Uploads a generated CSV of <see cref="LargeCsvRows"/> rows and returns its reference.</summary>

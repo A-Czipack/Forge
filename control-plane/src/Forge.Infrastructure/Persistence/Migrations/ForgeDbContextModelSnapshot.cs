@@ -245,6 +245,21 @@ namespace Forge.Infrastructure.Persistence.Migrations
                                 .HasColumnName("last_error_message");
                         });
 
+                    b.ComplexProperty(typeof(Dictionary<string, object>), "Progress", "Forge.Domain.Jobs.Job.Progress#Progress", b1 =>
+                        {
+                            b1.Property<string>("Message")
+                                .HasColumnType("text")
+                                .HasColumnName("progress_message");
+
+                            b1.Property<DateTimeOffset>("UpdatedAt")
+                                .HasColumnType("timestamp with time zone")
+                                .HasColumnName("progress_updated_at");
+
+                            b1.Property<float?>("Value")
+                                .HasColumnType("real")
+                                .HasColumnName("progress");
+                        });
+
                     b.HasKey("Id")
                         .HasName("pk_jobs");
 
@@ -278,6 +293,8 @@ namespace Forge.Infrastructure.Persistence.Migrations
                             t.HasCheckConstraint("ck_jobs_attempt_count", "attempt_count >= 0");
 
                             t.HasCheckConstraint("ck_jobs_max_attempts", "max_attempts >= 1");
+
+                            t.HasCheckConstraint("ck_jobs_progress", "progress BETWEEN 0 AND 1");
 
                             t.HasCheckConstraint("ck_jobs_status", "status IN ('Queued', 'Running', 'Succeeded', 'Failed', 'Cancelled')");
                         });

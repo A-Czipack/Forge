@@ -102,6 +102,8 @@ pub struct State {
     pub known_workers: HashSet<String>,
     pub lease_requests: Vec<u32>,
     pub heartbeats: Vec<Vec<String>>,
+    /// Heartbeats accepted, as received (with the progress of each lease).
+    pub heartbeat_requests: Vec<HeartbeatRequest>,
     pub deregistrations: Vec<String>,
     pub leases: HashMap<String, Lease>,
     pub calls: HashMap<Rpc, usize>,
@@ -540,6 +542,7 @@ impl WorkerService for FakeService {
                 }
             }
             state.heartbeats.push(lease_ids);
+            state.heartbeat_requests.push(request.clone());
             Ok(Response::new(HeartbeatResponse {
                 extended_until: extended
                     .then(|| prost_types::Timestamp::from(SystemTime::now() + lease_duration)),

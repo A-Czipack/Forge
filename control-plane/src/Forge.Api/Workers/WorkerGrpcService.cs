@@ -117,7 +117,12 @@ internal sealed partial class WorkerGrpcService(
     /// </summary>
     public override async Task<HeartbeatResponse> Heartbeat(HeartbeatRequest request, ServerCallContext context)
     {
-        var command = new HeartbeatCommand(request.WorkerId, [.. request.Leases.Select(lease => lease.LeaseId)]);
+        var command = new HeartbeatCommand(
+            request.WorkerId,
+            [.. request.Leases.Select(lease => new HeartbeatLease(
+                lease.LeaseId,
+                lease.HasProgress ? lease.Progress : null,
+                lease.HasMessage ? lease.Message : null))]);
         switch (await heartbeat.ExecuteAsync(command, context.CancellationToken))
         {
             case HeartbeatRecorded recorded:

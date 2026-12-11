@@ -103,6 +103,12 @@ public sealed class Job
     /// <summary>Error of the most recent failed attempt, if any.</summary>
     public ExecutionError? LastError { get; private set; }
 
+    /// <summary>
+    /// Latest progress reported by the worker of the current attempt, or of the last one once it ended (F021); null until
+    /// the worker of that attempt reports one. Reset by each new attempt (<see cref="Lease"/>), kept when the job ends.
+    /// </summary>
+    public Progress? Progress { get; private set; }
+
     public DateTimeOffset CreatedAt { get; }
 
     /// <summary>
@@ -174,14 +180,23 @@ public sealed class Job
         Status = JobStatus.Running;
         _leaseExpiresAt = CapAtDeadline(now + duration);
         StartedAt ??= now;
+        Progress = null;
         return TransitionResult.Applied;
     }
 
     /// <summary>
     /// Running → Running: extends the current lease to <paramref name="now"/> + <paramref name="duration"/>, capped at the
-    /// <see cref="Deadline"/> of the attempt (never shortens it).
+    /// <see cref="Deadline"/> of the attempt (never shortens it), and records the progress the worker reported with it, if
+    /// any: <paramref name="progress"/> and <paramref name="progressMessage"/> are applied to <see cref="Progress"/> as
+    /// <see cref="Jobs.Progress.Apply"/> says (an invalid value never rejects the call). A lease that is not valid records
+    /// nothing.
     /// </summary>
-    public TransitionResult ExtendLease(LeaseId leaseId, DateTimeOffset now, TimeSpan duration)
+    public TransitionResult ExtendLease(
+        LeaseId leaseId,
+        DateTimeOffset now,
+        TimeSpan duration,
+        float? progress = null,
+        string? progressMessage = null)
     {
         Time.EnsureUtc(now, nameof(now));
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(duration, TimeSpan.Zero);
@@ -197,6 +212,7 @@ public sealed class Job
             _leaseExpiresAt = expiresAt;
         }
 
+        Progress = Jobs.Progress.Apply(Progress, progress, progressMessage, now);
         return TransitionResult.Applied;
     }
 

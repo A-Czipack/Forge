@@ -777,6 +777,37 @@
         },
         "description": "A page of jobs returned by `GET /api/v1/jobs`."
       },
+      "JobProgressResponse": {
+        "required": [
+          "value",
+          "message",
+          "updatedAt"
+        ],
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": [
+              "null",
+              "number"
+            ],
+            "description": "Fraction done, from 0.0 to 1.0; null when the worker reported only a message.",
+            "format": "float"
+          },
+          "message": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "description": "Free message of the worker, e.g. '50000 rows read', at most 512 characters; null when none."
+          },
+          "updatedAt": {
+            "type": "string",
+            "description": "Time of the heartbeat that brought the latest change, UTC.",
+            "format": "date-time"
+          }
+        },
+        "description": "Progress of the current or last attempt of a job, as its worker reported it."
+      },
       "JobResponse": {
         "required": [
           "id",
@@ -793,6 +824,7 @@
           "availableAt",
           "startedAt",
           "finishedAt",
+          "progress",
           "result",
           "error",
           "attempts"
@@ -884,6 +916,17 @@
             ],
             "description": "Time the job reached a terminal status (Succeeded, Failed, Cancelled), UTC; null until then.",
             "format": "date-time"
+          },
+          "progress": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "description": "Latest progress reported by the worker of the current attempt, or of the last one once it ended; null until that worker reports one. Updated with its heartbeats.",
+                "$ref": "#/components/schemas/JobProgressResponse"
+              }
+            ]
           },
           "result": {
             "oneOf": [

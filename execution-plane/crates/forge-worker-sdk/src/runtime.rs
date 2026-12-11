@@ -29,7 +29,7 @@ use crate::config::{ConfigError, WorkerConfig};
 use crate::connect;
 use crate::convert;
 use crate::handler::{JobContext, JobError, JobHandler};
-use crate::leases::{LeaseRegistry, StopReason};
+use crate::leases::{LeaseRegistry, ProgressCell, StopReason};
 use crate::retry::{RetryPolicy, is_transient};
 
 /// Long poll of `LeaseJobs`: the longest wait the Control Plane allows (worker-protocol.md §2.2).
@@ -448,17 +448,19 @@ impl Worker {
             } = self.timings();
             next = (next + heartbeat_interval).max(Instant::now());
 
-            let lease_ids = self.leases.lease_ids();
+            let leases = self.leases.heartbeat();
             let generation = self.generation();
             let timeout = heartbeat_interval.max(MIN_HEARTBEAT_TIMEOUT);
             let message = HeartbeatRequest {
                 worker_id: self.worker_id.clone(),
-                leases: lease_ids
+                leases: leases
                     .iter()
-                    .map(|lease_id| LeaseProgress {
+                    .map(|(lease_id, progress)| LeaseProgress {
                         lease_id: lease_id.clone(),
-                        progress: None,
-                        message: None,
+                        progress: progress.as_ref().and_then(|progress| progress.fraction),
+                        message: progress
+                            .as_ref()
+                            .and_then(|progress| progress.message.clone()),
                     })
                     .collect(),
             };
@@ -472,18 +474,21 @@ impl Worker {
             match response {
                 Ok(response) => {
                     let lost: HashSet<&str> = response.lost.iter().map(String::as_str).collect();
-                    for lease_id in &lease_ids {
+                    for (lease_id, progress) in &leases {
                         if lost.contains(lease_id.as_str()) {
                             warn!(lease_id = %lease_id, "lease lost, cancelling its attempt");
                             self.leases.stop(lease_id, StopReason::Lost);
                         } else {
                             self.leases.extend(lease_id, sent_at + lease_duration);
+                            if let Some(progress) = progress {
+                                self.leases.accept_progress(lease_id, progress.clone());
+                            }
                         }
                     }
                     let received_at = Instant::now();
                     for lease_id in &response.cancel_requested {
-                        let held =
-                            lease_ids.contains(lease_id) && !lost.contains(lease_id.as_str());
+                        let held = leases.iter().any(|(held, _)| held == lease_id)
+                            && !lost.contains(lease_id.as_str());
                         if !held {
                             debug!(lease_id = %lease_id, "cancellation of a lease not held, ignored");
                         } else if self.leases.request_cancel(lease_id, received_at) {
@@ -536,12 +541,18 @@ impl Worker {
             let cancellation = self.stop.child_token();
             let expires_at = received_at + self.timings().lease_duration;
             let deadline = local_deadline(job.deadline, received_at, SystemTime::now());
-            let handler_cancellation =
+            let (handler_cancellation, progress) =
                 self.leases
                     .insert(&job.lease_id, expires_at, deadline, cancellation.clone());
             info!("attempt started");
             match self
-                .execute(&job, deadline, &cancellation, handler_cancellation)
+                .execute(
+                    &job,
+                    deadline,
+                    &cancellation,
+                    handler_cancellation,
+                    progress,
+                )
                 .await
             {
                 Ok(outcome) => self.report(&job, outcome, &cancellation).await,
@@ -563,6 +574,7 @@ impl Worker {
         deadline: Option<Instant>,
         cancellation: &CancellationToken,
         handler_cancellation: CancellationToken,
+        progress: ProgressCell,
     ) -> Result<Result<Value, JobError>, StopReason> {
         let Some(handler) = self.handlers.get(job.job_type.as_str()).cloned() else {
             return Ok(Err(JobError::fatal(
@@ -584,6 +596,7 @@ impl Worker {
             deadline,
             cancellation: handler_cancellation.clone(),
             artifacts: self.artifacts.for_job(&job.job_id),
+            progress,
         };
         let mut task =
             tokio::spawn(async move { handler.handle(ctx, payload).await }.in_current_span());

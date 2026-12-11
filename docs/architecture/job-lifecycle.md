@@ -68,7 +68,8 @@ sequenceDiagram
 
     W->>CP: GET artifact art_in (flux)
     loop toutes les lease_duration / 3
-        W->>CP: Heartbeat([lease_id], progress)
+        W->>CP: Heartbeat([lease_id, progress, message])
+        CP->>DB: UPDATE lease_expires_at, progress (F021)
         CP-->>W: { extended_until, cancel_requested: [] }
     end
     W->>CP: POST /api/v1/artifacts (flux) → art_out
@@ -76,7 +77,7 @@ sequenceDiagram
     CP->>DB: UPDATE Succeeded (si bail valide)
 
     App->>CP: GET /api/v1/jobs/{id}
-    CP-->>App: 200 { status: Succeeded, result }
+    CP-->>App: 200 { status: Succeeded, progress, result }
 ```
 
 ## 4. Panne d'un worker

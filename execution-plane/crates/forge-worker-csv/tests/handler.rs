@@ -3,6 +3,7 @@
 
 mod support;
 
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
@@ -33,7 +34,39 @@ fn payload(input: &str) -> Value {
 }
 
 async fn run(fake: &FakeArtifacts, payload: Value) -> Result<Value, JobError> {
-    transform_artifact(&fake.client(), &CancellationToken::new(), payload).await
+    transform_artifact(
+        &fake.client(),
+        &CancellationToken::new(),
+        payload,
+        |_, _| {},
+    )
+    .await
+}
+
+/// Runs an attempt, collecting its progress reports (fraction, message).
+async fn run_with_progress(
+    fake: &FakeArtifacts,
+    payload: Value,
+) -> (Result<Value, JobError>, Vec<(f32, String)>) {
+    let reports = Arc::new(Mutex::new(Vec::new()));
+    let recorded = Arc::clone(&reports);
+    let result = transform_artifact(
+        &fake.client(),
+        &CancellationToken::new(),
+        payload,
+        move |fraction, message| {
+            recorded
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push((fraction, message))
+        },
+    )
+    .await;
+    let reports = reports
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    (result, reports)
 }
 
 fn assert_failure(error: &JobError, retryable: bool, code: &str) {
@@ -200,6 +233,7 @@ async fn an_unreachable_control_plane_is_retryable() {
         &client,
         &CancellationToken::new(),
         payload("artifact://01a26039-0f03-7177-b170-d9abf7b1041d"),
+        |_, _| {},
     )
     .await
     .unwrap_err();
@@ -242,7 +276,9 @@ async fn a_cancelled_attempt_stops_and_leaves_no_artifact() {
     let client = fake.client();
     let attempt = tokio::spawn({
         let cancellation = cancellation.clone();
-        async move { transform_artifact(&client, &cancellation, json!({ "input": input })).await }
+        async move {
+            transform_artifact(&client, &cancellation, json!({ "input": input }), |_, _| {}).await
+        }
     });
 
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -254,4 +290,63 @@ async fn a_cancelled_attempt_stops_and_leaves_no_artifact() {
     assert_failure(&outcome.unwrap().unwrap_err(), true, "cancelled");
     fake.uploads_settled().await;
     assert!(fake.state().stored.is_empty());
+}
+
+#[tokio::test]
+async fn reports_the_fraction_of_the_input_read_every_1024_rows() {
+    let fake = FakeArtifacts::start().await;
+    let input = "id,name\r\n".to_owned() + &"1,Jane\r\n".repeat(3000);
+    let input = fake.put("text/csv", input);
+
+    let (result, reports) = run_with_progress(&fake, json!({ "input": input })).await;
+
+    assert_eq!(result.unwrap()["rowsIn"], 3000);
+    let messages: Vec<&str> = reports
+        .iter()
+        .map(|(_, message)| message.as_str())
+        .collect();
+    assert_eq!(
+        messages,
+        vec!["1024 rows read", "2048 rows read", "3000 rows read"]
+    );
+    assert!(
+        reports
+            .iter()
+            .all(|(fraction, _)| *fraction > 0.0 && *fraction <= 1.0),
+        "{reports:?}"
+    );
+    assert!(reports.windows(2).all(|pair| pair[0].0 <= pair[1].0));
+    assert_eq!(reports.last().map(|(fraction, _)| *fraction), Some(1.0));
+}
+
+#[tokio::test]
+async fn a_large_input_reports_a_growing_fraction() {
+    let fake = FakeArtifacts::start().await;
+    let (block, rows_per_block) = rows_block(64 * 1024);
+    let input = fake.put_generated(Generated {
+        header: Bytes::from_static(ROWS_HEADER.as_bytes()),
+        block,
+        count: 64,
+    });
+
+    let (result, reports) = run_with_progress(&fake, json!({ "input": input })).await;
+
+    let rows_in = result.unwrap()["rowsIn"].as_u64().unwrap();
+    assert_eq!(rows_in, rows_per_block * 64);
+    assert_eq!(reports.len() as u64, rows_in / 1024 + 1);
+    let fractions: Vec<f32> = reports.iter().map(|(fraction, _)| *fraction).collect();
+    assert!(fractions[0] < 0.1, "{fractions:?}");
+    assert!(fractions.windows(2).all(|pair| pair[0] <= pair[1]));
+    assert_eq!(fractions.last(), Some(&1.0));
+}
+
+#[tokio::test]
+async fn an_empty_input_reports_it_is_done() {
+    let fake = FakeArtifacts::start().await;
+    let input = fake.put("text/csv", "");
+
+    let (result, reports) = run_with_progress(&fake, json!({ "input": input })).await;
+
+    assert_eq!(result.unwrap()["rowsIn"], 0);
+    assert_eq!(reports, vec![(1.0, "0 rows read".to_owned())]);
 }

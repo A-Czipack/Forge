@@ -1,6 +1,6 @@
 # F021 — Progression d'un job (pourcentage, message)
 
-- **Statut** : Validée
+- **Statut** : Terminée
 - **Lot** : 2 — Fiabilité
 - **Dépend de** : F011, F012
 - **ADR liées** : [0005](../adr/0005-modele-pull-avec-bail.md)
@@ -31,14 +31,14 @@ Donner à une application une idée de l'avancement d'un job long (« 42 %, 50 0
 
 ## Critères d'acceptation
 
-- [ ] Étant donné un handler qui appelle `report_progress` 1 000 fois entre deux heartbeats, alors le heartbeat suivant porte une seule progression pour son bail, la dernière, et aucun appel supplémentaire n'est fait.
-- [ ] Étant donné un heartbeat portant `progress = 0.42` et `message = "step 2"` pour un bail détenu, alors `GET /jobs/{id}` renvoie `progress { value: 0.42, message: "step 2", updatedAt: <instant du heartbeat> }`.
-- [ ] Étant donné un heartbeat avec une progression de 1,5, −0,2, NaN, ou un message de 600 caractères, alors le heartbeat réussit et la valeur enregistrée est respectivement 1,0, 0,0, inchangée, ou le message tronqué à 512 caractères.
-- [ ] Étant donné un heartbeat qui porte une progression pour un bail perdu, alors elle n'est pas enregistrée.
-- [ ] Étant donné un job remis en file puis attribué à nouveau, alors sa progression est `null` jusqu'au premier rapport de la nouvelle tentative.
-- [ ] Étant donné un job `Succeeded`, alors sa dernière progression reste consultable.
-- [ ] Bout en bout : pendant un `csv.transform` sur un gros fichier, deux consultations espacées d'au moins deux intervalles de heartbeat montrent une progression strictement croissante, avec un message en lignes lues.
-- [ ] Le contrat OpenAPI publié est régénéré (champ `progress`) et identique au contrat servi.
+- [x] Étant donné un handler qui appelle `report_progress` 1 000 fois entre deux heartbeats, alors le heartbeat suivant porte une seule progression pour son bail, la dernière, et aucun appel supplémentaire n'est fait.
+- [x] Étant donné un heartbeat portant `progress = 0.42` et `message = "step 2"` pour un bail détenu, alors `GET /jobs/{id}` renvoie `progress { value: 0.42, message: "step 2", updatedAt: <instant du heartbeat> }`.
+- [x] Étant donné un heartbeat avec une progression de 1,5, −0,2, NaN, ou un message de 600 caractères, alors le heartbeat réussit et la valeur enregistrée est respectivement 1,0, 0,0, inchangée, ou le message tronqué à 512 caractères.
+- [x] Étant donné un heartbeat qui porte une progression pour un bail perdu, alors elle n'est pas enregistrée.
+- [x] Étant donné un job remis en file puis attribué à nouveau, alors sa progression est `null` jusqu'au premier rapport de la nouvelle tentative.
+- [x] Étant donné un job `Succeeded`, alors sa dernière progression reste consultable.
+- [x] Bout en bout : pendant un `csv.transform` sur un gros fichier, deux consultations espacées d'au moins deux intervalles de heartbeat montrent une progression strictement croissante, avec un message en lignes lues.
+- [x] Le contrat OpenAPI publié est régénéré (champ `progress`) et identique au contrat servi.
 
 ## Hors périmètre
 
@@ -62,3 +62,21 @@ Donner à une application une idée de l'avancement d'un job long (« 42 %, 50 0
   - **Réponse (décision utilisateur, 2026-12-11)** : proposition retenue, oui, pour que la feature soit démontrable de bout en bout avec le seul worker livré.
 - *Q3 — Progression dans la liste `GET /jobs` (2026-12-11)* ?
   - **Réponse (décision utilisateur, 2026-12-11)** : proposition retenue, non, détail seulement ; à ajouter avec la console d'administration si besoin.
+- *Q4 — Message sans fraction (2026-12-11, implémentation)* : un heartbeat peut porter un message sans `progress` alors qu'aucune fraction n'a encore été reçue pour la tentative.
+  - **Réponse (appliquée, à confirmer)** : le message est enregistré seul : `progress.value` vaut `null` dans `GET /jobs/{id}` (le contrat le déclare nullable) et la colonne `progress` reste null. Côté SDK, `report_progress` avec une fraction NaN envoie de même le message seul ; un appel sans fraction ni message ne change rien.
+- *Q5 — Dernier rapport du worker CSV (2026-12-11, implémentation)* : « une entrée vide rapporte 1,0 » suppose un rapport hors du rythme des 1 024 lignes.
+  - **Réponse (appliquée, à confirmer)** : le worker CSV rapporte aussi une fois à la fin de l'entrée (fraction 1,0, `"<n> rows read"`). Ce rapport n'atteint le Control Plane que si un heartbeat part avant la fin de la tentative.
+- *Q6 — Rythme des heartbeats du test bout en bout (2026-12-11, implémentation)* : le fichier d'environ 570 Mo des tests F019 et F020 est transformé en 1 à 2 s sur un poste de développement : avec un heartbeat par seconde, la première progression lue était déjà à 92 % et le job fini avant la seconde lecture.
+  - **Réponse (appliquée, à confirmer)** : l'environnement bout en bout envoie un heartbeat toutes les 250 ms (`FORGE_HEARTBEAT_INTERVAL`, au lieu d'une seconde), ce qui garde le gros fichier tel quel ; les deux lectures sont espacées de 2,5 intervalles. Les autres scénarios n'en dépendent pas (l'annulation arrive plus vite).
+- *Q7 — Longueur d'un message (2026-12-11, implémentation)* : « 512 caractères ».
+  - **Réponse (appliquée)** : 512 points de code Unicode, dans les deux planes (`chars()` en Rust, runes en .NET), pour qu'un message tronqué par le SDK ne le soit jamais une seconde fois par le Control Plane. Pour un `lease_id` répété dans un heartbeat, seule la première entrée compte (avec sa progression), comme pour la fusion des doublons de F011.
+
+## Notes d'implémentation
+
+- Domaine : value object `Progress` (`Value`, `Message`, `UpdatedAt`) avec `Progress.Apply(previous, value, message, now)` qui normalise (NaN ignoré, `Math.Clamp`, troncature par runes) et laisse inchangé un champ absent ; `Job.ExtendLease(leaseId, now, duration, progress?, progressMessage?)` l'applique sous un bail valide seulement ; `Job.Lease` remet `Progress` à null.
+- Persistance : migration `AddJobProgress` (colonnes `progress real`, `progress_message text`, `progress_updated_at timestamptz`, `CHECK progress BETWEEN 0 AND 1`) ; `Progress` est un type complexe optionnel d'EF Core, nul tant que `progress_updated_at` l'est. Aucune écriture de plus : la progression part dans l'`UPDATE` de la prolongation.
+- Application et gRPC : `HeartbeatCommand` porte des `HeartbeatLease(LeaseId, Progress?, Message?)`, remplis depuis la présence des champs `optional` du `.proto` (inchangé).
+- API : `JobResponse.Progress` (`JobProgressResponse { value, message, updatedAt }`), contrat OpenAPI régénéré ; la liste n'en a pas (son test vérifie déjà ses champs exacts).
+- SDK : `ProgressCell` par bail dans le registre des baux (dernière progression rapportée, dernière acceptée), partagée avec `JobContext` ; `report_progress` ne fait qu'une affectation sous verrou. Le heartbeat envoie la progression en attente de chaque bail et ne la marque acceptée que pour un bail qui n'est pas dans `lost` : une progression d'un heartbeat en échec est renvoyée.
+- Worker CSV : `transform_artifact` prend un rappel de progression (`FnMut(f32, String)`), appelé depuis le thread bloquant ; `transform::run` compte les octets lus (avant le saut du BOM) et rapporte toutes les 1 024 lignes puis à la fin ; la taille vient de `ArtifactReader::content_length()` (déjà exposé). Le faux serveur d'artefacts des tests envoie désormais `Content-Length` pour les contenus générés, comme le Control Plane.
+- Tests : domaine (`JobProgressTests`, `ProgressTests`), persistance (aller-retour), protocole et API contre PostgreSQL (`Workers/JobProgressTests`), SDK (registre et `tests/progress.rs` avec le faux Control Plane), worker CSV (`transform` et `tests/handler.rs`), bout en bout (`The_progress_of_a_large_transformation_grows_between_two_reads_with_the_rows_read`).

@@ -10,7 +10,8 @@
 | **Attempt** (tentative) | Une exécution d'un job par un worker. Un job a 1..N tentatives (retries, reprise après panne). |
 | **Lease** (bail) | Droit exclusif et temporaire accordé à un worker pour exécuter une tentative. Porte un `lease_id` (jeton de fencing) et une date d'expiration prolongée par heartbeat. |
 | **Timeout / échéance** (deadline) | Durée maximale d'une tentative (`timeout` du job, par défaut celui de son `JobType`). L'échéance d'une tentative est son début + `timeout` : son bail n'est jamais prolongé au-delà et elle se conclut alors en `Timeout`, réessayable (F020). |
-| **Heartbeat** | Signal périodique du worker qui prolonge ses baux et lui transmet les demandes d'annulation. |
+| **Heartbeat** | Signal périodique du worker qui prolonge ses baux, porte la progression de ses tentatives et lui transmet les demandes d'annulation. |
+| **Progression** (progress) | Avancement de la tentative en cours rapporté par son handler (`report_progress`) : fraction de 0 à 1 et message libre, transmis par le heartbeat et exposé par `GET /jobs/{id}` (F021). Remise à zéro à chaque nouvelle tentative, conservée à la fin du job. |
 | **Reaper** | Tâche de fond du Control Plane qui détecte les baux expirés et remet les jobs en file (ou les passe en échec). |
 | **Worker** | Processus Rust de l'Execution Plane qui exécute des jobs. Possède un `worker_id`, des capacités et une concurrence maximale. |
 | **Capacité** | `JobType` qu'un worker déclare savoir exécuter. |

@@ -2,7 +2,7 @@
 //! goes, so that memory does not depend on the size of the file. Blocking I/O: it runs on a
 //! blocking thread (see `handler`).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::io::{self, Cursor, Read, Write};
 use std::rc::Rc;
@@ -18,7 +18,7 @@ const BOM: [u8; 3] = [0xEF, 0xBB, 0xBF];
 const BUFFER_SIZE: usize = 64 * 1024;
 /// Last bytes of the input kept to place errors on their line: more than the reader buffers.
 const RECENT_BYTES: usize = 2 * BUFFER_SIZE;
-/// Rows read between two checks of the cancellation.
+/// Rows read between two checks of the cancellation, and between two reports of the progress.
 const ROWS_BETWEEN_CANCELLATION_CHECKS: u64 = 1024;
 
 /// Counts of a transformation; the header is not a row.
@@ -149,12 +149,22 @@ fn describe(columns: &[(String, usize)]) -> String {
 
 /// Transforms the CSV read from `input` as `spec` says, writing the result to `output`.
 /// Stops with [`TransformError::Cancelled`] soon after `cancellation` is cancelled.
+///
+/// Calls `on_progress` with the rows read so far and the bytes read from `input` (its byte
+/// order mark included, and what the reader buffers ahead) every
+/// [`ROWS_BETWEEN_CANCELLATION_CHECKS`] rows, then once at the end of the input.
 pub(crate) fn run(
     input: impl Read,
     output: impl Write,
     spec: &TransformSpec,
     cancellation: &CancellationToken,
+    mut on_progress: impl FnMut(u64, u64),
 ) -> Result<Stats, TransformError> {
+    let bytes_read = Rc::new(Cell::new(0));
+    let input = Counted {
+        inner: input,
+        read: Rc::clone(&bytes_read),
+    };
     let recent = Rc::new(RefCell::new(RecentBytes::default()));
     let input = Tracked {
         inner: skip_bom(input).map_err(TransformError::Input)?,
@@ -200,14 +210,18 @@ pub(crate) fn run(
         }
         pending_row = false;
         stats.rows_in += 1;
-        if stats.rows_in % ROWS_BETWEEN_CANCELLATION_CHECKS == 0 && cancellation.is_cancelled() {
-            return Err(TransformError::Cancelled);
+        if stats.rows_in % ROWS_BETWEEN_CANCELLATION_CHECKS == 0 {
+            if cancellation.is_cancelled() {
+                return Err(TransformError::Cancelled);
+            }
+            on_progress(stats.rows_in, bytes_read.get());
         }
         if plan.keeps(&row) {
             write_row(&mut writer, &plan, &row)?;
             stats.rows_out += 1;
         }
     }
+    on_progress(stats.rows_in, bytes_read.get());
     writer.flush().map_err(TransformError::Output)?;
     Ok(stats)
 }
@@ -261,6 +275,20 @@ impl<R: Read> Records<R> {
                 pending_line_feed.or_else(|| self.recent.borrow().is_line_feed(start));
             read_error(error, u64::from(pending_line_feed == Some(true)))
         })
+    }
+}
+
+/// The input, counting the bytes read from it.
+struct Counted<R> {
+    inner: R,
+    read: Rc<Cell<u64>>,
+}
+
+impl<R: Read> Read for Counted<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let count = self.inner.read(buf)?;
+        self.read.set(self.read.get() + count as u64);
+        Ok(count)
     }
 }
 
@@ -415,6 +443,7 @@ mod tests {
             &mut output,
             &spec(formats, operations),
             &CancellationToken::new(),
+            |_, _| {},
         )?;
         Ok((String::from_utf8(output).unwrap(), stats))
     }
@@ -898,6 +927,7 @@ mod tests {
             Vec::new(),
             &spec(json!({}), json!([])),
             &CancellationToken::new(),
+            |_, _| {},
         )
         .unwrap_err();
 
@@ -921,10 +951,46 @@ mod tests {
             Failing,
             &spec(json!({}), json!([])),
             &CancellationToken::new(),
+            |_, _| {},
         )
         .unwrap_err();
 
         assert_eq!(error.code(), "output_write_failed");
+    }
+
+    /// The progress reports (rows read, bytes read) of a transformation of `input`.
+    fn progress_of(input: &[u8]) -> Vec<(u64, u64)> {
+        let mut reports = Vec::new();
+        run(
+            input,
+            io::sink(),
+            &spec(json!({}), json!([])),
+            &CancellationToken::new(),
+            |rows, bytes| reports.push((rows, bytes)),
+        )
+        .unwrap();
+        reports
+    }
+
+    #[test]
+    fn reports_its_progress_every_1024_rows_and_at_the_end() {
+        let input = "\u{feff}id\r\n".to_owned() + &"1\r\n".repeat(2500);
+
+        let reports = progress_of(input.as_bytes());
+
+        let rows: Vec<u64> = reports.iter().map(|(rows, _)| *rows).collect();
+        assert_eq!(rows, vec![1024, 2048, 2500]);
+        assert!(reports.windows(2).all(|pair| pair[0].1 <= pair[1].1));
+        // At the end, every byte is read, the byte order mark included.
+        assert_eq!(
+            reports.last().map(|(_, bytes)| *bytes),
+            Some(input.len() as u64)
+        );
+    }
+
+    #[test]
+    fn an_empty_input_reports_its_end() {
+        assert_eq!(progress_of(b""), vec![(0, 0)]);
     }
 
     #[test]
@@ -938,6 +1004,7 @@ mod tests {
             io::sink(),
             &spec(json!({}), json!([])),
             &cancellation,
+            |_, _| {},
         )
         .unwrap_err();
 

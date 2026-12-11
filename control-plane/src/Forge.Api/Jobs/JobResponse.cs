@@ -20,6 +20,7 @@ public sealed record JobResponse(
     [property: Description("Time from which a Queued job may be given to a worker, UTC: its submission, or its next attempt after a retry delay; null in the other statuses.")] DateTimeOffset? AvailableAt,
     [property: Description("Start of the first attempt, UTC; null until then.")] DateTimeOffset? StartedAt,
     [property: Description("Time the job reached a terminal status (Succeeded, Failed, Cancelled), UTC; null until then.")] DateTimeOffset? FinishedAt,
+    [property: Description("Latest progress reported by the worker of the current attempt, or of the last one once it ended; null until that worker reports one. Updated with its heartbeats.")] JobProgressResponse? Progress,
     [property: Description("Output of the job; set only when it has Succeeded.")] JsonElement? Result,
     [property: Description("Error that made the job fail; set only when it has Failed.")] JobErrorResponse? Error,
     [property: Description("Attempts of the job, in order.")] IReadOnlyList<JobAttemptResponse> Attempts)
@@ -42,10 +43,21 @@ public sealed record JobResponse(
             job.Status == JobStatus.Queued ? job.AvailableAt : null,
             job.StartedAt,
             job.FinishedAt,
+            JobProgressResponse.From(job.Progress),
             job.Status == JobStatus.Succeeded ? job.Result : null,
             job.Status == JobStatus.Failed ? JobErrorResponse.From(job.LastError) : null,
             [.. job.Attempts.Select(JobAttemptResponse.From)]);
     }
+}
+
+/// <summary>Progress of the current or last attempt of a job, as its worker reported it.</summary>
+public sealed record JobProgressResponse(
+    [property: Description("Fraction done, from 0.0 to 1.0; null when the worker reported only a message.")] float? Value,
+    [property: Description("Free message of the worker, e.g. '50000 rows read', at most 512 characters; null when none.")] string? Message,
+    [property: Description("Time of the heartbeat that brought the latest change, UTC.")] DateTimeOffset UpdatedAt)
+{
+    public static JobProgressResponse? From(Progress? progress) =>
+        progress is null ? null : new(progress.Value, progress.Message, progress.UpdatedAt);
 }
 
 /// <summary>One execution of a job by a worker.</summary>

@@ -34,13 +34,20 @@ impl JobHandler for CsvTransformHandler {
     }
 
     async fn handle(&self, ctx: JobContext, payload: Value) -> Result<Value, JobError> {
-        transform_artifact(ctx.artifacts(), ctx.cancellation(), payload).await
+        let reporter = ctx.clone();
+        let progress = move |fraction, message| reporter.report_progress(fraction, Some(message));
+        transform_artifact(ctx.artifacts(), ctx.cancellation(), payload, progress).await
     }
 }
 
 /// Executes one `csv.transform` attempt with this artifact client: reads the input artifact,
 /// writes the transformed CSV to a new artifact and returns
 /// `{ "output": "artifact://…", "rowsIn": n, "rowsOut": m }`.
+///
+/// Reports its progress to `progress` every 1 024 rows read, and once at the end of the input
+/// (F021): the fraction of the input read (bytes read / size of the input artifact; 1.0 for an
+/// empty input, NaN when the Control Plane gives no size) and the message `"<n> rows read"`.
+/// It is called from the blocking thread of the transformation.
 ///
 /// Errors: invalid payload, unknown operation or column, malformed CSV, missing input are
 /// fatal; network failures and Control Plane errors (`5xx`, `408`, `429`) are retryable. The
@@ -49,6 +56,7 @@ pub async fn transform_artifact(
     artifacts: &ArtifactClient,
     cancellation: &CancellationToken,
     payload: Value,
+    mut progress: impl FnMut(f32, String) + Send + 'static,
 ) -> Result<Value, JobError> {
     let spec =
         TransformSpec::parse(payload).map_err(|error| JobError::fatal(error.code(), error))?;
@@ -57,6 +65,10 @@ pub async fn transform_artifact(
         .await
         .map_err(input_error)?;
     let output = artifacts.create(OUTPUT_CONTENT_TYPE, Some(OUTPUT_FILE_NAME));
+    let size = input.content_length();
+    let on_progress = move |rows: u64, bytes: u64| {
+        progress(fraction_read(bytes, size), format!("{rows} rows read"));
+    };
 
     // The CSV parser is synchronous: it runs on a blocking thread, the artifacts are bridged
     // to it as blocking readers and writers.
@@ -64,7 +76,7 @@ pub async fn transform_artifact(
     let mut output = SyncIoBridge::new(output);
     let cancellation = cancellation.clone();
     let transformed = tokio::task::spawn_blocking(move || {
-        let outcome = transform::run(input, &mut output, &spec, &cancellation);
+        let outcome = transform::run(input, &mut output, &spec, &cancellation, on_progress);
         (outcome, output)
     })
     .await;
@@ -107,6 +119,16 @@ pub async fn transform_artifact(
         "rowsIn": stats.rows_in,
         "rowsOut": stats.rows_out,
     }))
+}
+
+/// Fraction of an input of `size` bytes read once `bytes` are: 1.0 for an empty input, NaN for
+/// an unknown size.
+fn fraction_read(bytes: u64, size: Option<u64>) -> f32 {
+    match size {
+        Some(0) => 1.0,
+        Some(size) => (bytes as f64 / size as f64) as f32,
+        None => f32::NAN,
+    }
 }
 
 fn input_error(error: ArtifactError) -> JobError {

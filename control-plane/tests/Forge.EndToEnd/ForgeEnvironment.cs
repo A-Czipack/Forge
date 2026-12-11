@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Net.Http.Json;
 using System.Net.Security;
 using System.Security.Cryptography.X509Certificates;
@@ -26,6 +27,9 @@ public sealed class ForgeEnvironment : IAsyncLifetime
     private const string ComposeFile = "deploy/docker-compose.yml";
     private const string WorkerService = "forge-worker-csv";
 
+    /// <summary>Heartbeat interval of the workers in this environment (<c>FORGE_HEARTBEAT_INTERVAL</c>).</summary>
+    public static readonly TimeSpan HeartbeatInterval = TimeSpan.FromMilliseconds(250);
+
     private static readonly TimeSpan _startTimeout = TimeSpan.FromMinutes(30);
     private static readonly TimeSpan _commandTimeout = TimeSpan.FromMinutes(2);
     private static readonly TimeSpan _workersTimeout = TimeSpan.FromSeconds(60);
@@ -33,14 +37,16 @@ public sealed class ForgeEnvironment : IAsyncLifetime
     /// <summary>
     /// Compose variables: ephemeral host ports, at most 2 jobs at a time per worker so that the
     /// jobs of a test are shared between the workers whatever the number of CPUs, and a heartbeat
-    /// every second so that a cancellation reaches the worker of its job within a second.
+    /// every <see cref="HeartbeatInterval"/> so that a cancellation reaches the worker of its job
+    /// within a second, and that a transformation of a large file, done in a second or two, shows
+    /// its progress at several heartbeats (F021).
     /// </summary>
     private static readonly Dictionary<string, string> _variables = new()
     {
         ["FORGE_API_PORT"] = "0",
         ["FORGE_POSTGRES_PORT"] = "0",
         ["FORGE_WORKER_CONCURRENCY"] = "2",
-        ["FORGE_HEARTBEAT_INTERVAL"] = "00:00:01",
+        ["FORGE_HEARTBEAT_INTERVAL"] = HeartbeatInterval.ToString("c", CultureInfo.InvariantCulture),
     };
 
     private readonly string _repositoryRoot = FindRepositoryRoot();

@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Path, State as AxumState};
-use axum::http::header::CONTENT_TYPE;
+use axum::http::header::{CONTENT_LENGTH, CONTENT_TYPE};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -316,6 +316,7 @@ async fn download(AxumState(shared): AxumState<Arc<Shared>>, Path(id): Path<Stri
         return StatusCode::NOT_FOUND.into_response();
     };
     let header = generated.header.clone();
+    let size = header.len() as u64 + generated.block.len() as u64 * generated.count;
     let blocks = futures_util::stream::iter(
         std::iter::once(header)
             .chain((0..generated.count).map(move |_| generated.block.clone()))
@@ -323,7 +324,10 @@ async fn download(AxumState(shared): AxumState<Arc<Shared>>, Path(id): Path<Stri
     );
     (
         StatusCode::OK,
-        [(CONTENT_TYPE, "text/csv")],
+        [
+            (CONTENT_TYPE, "text/csv".to_owned()),
+            (CONTENT_LENGTH, size.to_string()),
+        ],
         Body::from_stream(blocks),
     )
         .into_response()

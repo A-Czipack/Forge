@@ -36,7 +36,8 @@ public sealed class JobPersistenceTests(PostgresDatabase database)
         job = await UpdateAsync(job.Id, loaded => loaded.Lease(PostgresDatabase.WorkerIds[0], _now, _leaseDuration));
         var firstLease = job.CurrentLease!.Id;
         Advance();
-        job = await UpdateAsync(job.Id, loaded => loaded.ExtendLease(firstLease, _now, _leaseDuration));
+        job = await UpdateAsync(job.Id, loaded => loaded.ExtendLease(firstLease, _now, _leaseDuration, 0.42f, "step 2"));
+        Assert.NotNull(job.Progress);
         Advance();
         job = await UpdateAsync(job.Id, loaded => loaded.Fail(
             firstLease,
@@ -49,10 +50,14 @@ public sealed class JobPersistenceTests(PostgresDatabase database)
         Advance();
         job = await UpdateAsync(job.Id, loaded => loaded.Lease(PostgresDatabase.WorkerIds[1], _now, _leaseDuration));
         var secondLease = job.CurrentLease!.Id;
+        Assert.Null(job.Progress);
+        Advance();
+        job = await UpdateAsync(job.Id, loaded => loaded.ExtendLease(secondLease, _now, _leaseDuration, progressMessage: "rows read"));
         Advance();
         job = await UpdateAsync(job.Id, loaded => loaded.Complete(secondLease, Json("""{ "output": "artifact://out", "rows": 42 }"""), _now));
 
         Assert.Equal(JobStatus.Succeeded, job.Status);
+        Assert.Equal((null, "rows read"), (job.Progress!.Value, job.Progress.Message));
         Assert.Collection(
             job.Attempts,
             first => Assert.Equal((1, AttemptOutcome.Retryable, "worker-a"), (first.Number, first.Outcome, first.WorkerId)),
@@ -221,6 +226,7 @@ public sealed class JobPersistenceTests(PostgresDatabase database)
         }
 
         Assert.Equal(expected.LastError, actual.LastError);
+        Assert.Equal(expected.Progress, actual.Progress);
         Assert.Equal(expected.CreatedAt, actual.CreatedAt);
         Assert.Equal(expected.AvailableAt, actual.AvailableAt);
         Assert.Equal(expected.StartedAt, actual.StartedAt);

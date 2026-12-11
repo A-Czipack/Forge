@@ -99,5 +99,6 @@ public abstract class JobTestBase
             job.StartedAt,
             job.FinishedAt,
             job.AvailableAt,
+            job.Progress,
             string.Join(", ", job.Attempts));
 }

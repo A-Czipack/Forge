@@ -88,7 +88,7 @@ async fn a_1_gb_file_is_transformed_with_less_than_50_mb_of_resident_memory() {
     let started = Instant::now();
     let memory = PeakMemory::start();
 
-    let result = transform_artifact(&client, &CancellationToken::new(), payload).await;
+    let result = transform_artifact(&client, &CancellationToken::new(), payload, |_, _| {}).await;
 
     let peak = memory.stop();
     let result = result.unwrap();

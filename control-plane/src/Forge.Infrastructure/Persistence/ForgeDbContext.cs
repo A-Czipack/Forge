@@ -147,6 +147,7 @@ public sealed class ForgeDbContext(DbContextOptions<ForgeDbContext> options) : D
             table.HasCheckConstraint("ck_jobs_status", InList("status", _jobStatuses));
             table.HasCheckConstraint("ck_jobs_max_attempts", "max_attempts >= 1");
             table.HasCheckConstraint("ck_jobs_attempt_count", "attempt_count >= 0");
+            table.HasCheckConstraint("ck_jobs_progress", "progress BETWEEN 0 AND 1");
         });
 
         // The table is updated at a high rate (lease, heartbeat, completion): vacuum it sooner
@@ -176,6 +177,14 @@ public sealed class ForgeDbContext(DbContextOptions<ForgeDbContext> options) : D
         {
             error.Property(e => e.Code).HasColumnName("last_error_code");
             error.Property(e => e.Message).HasColumnName("last_error_message");
+        });
+
+        // Progress (F021): written by the heartbeat with the lease extension, in the same update of the row.
+        job.ComplexProperty(j => j.Progress, progress =>
+        {
+            progress.Property(p => p.Value).HasColumnName("progress");
+            progress.Property(p => p.Message).HasColumnName("progress_message");
+            progress.Property(p => p.UpdatedAt).HasColumnName("progress_updated_at");
         });
         job.Property(j => j.CreatedAt);
         job.Property(j => j.StartedAt);

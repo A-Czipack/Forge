@@ -9,6 +9,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::artifacts::ArtifactClient;
+use crate::leases::{Progress, ProgressCell};
 
 /// Executes the attempts of one job type.
 ///
@@ -176,6 +177,7 @@ pub struct JobContext {
     pub(crate) deadline: Option<Instant>,
     pub(crate) cancellation: CancellationToken,
     pub(crate) artifacts: ArtifactClient,
+    pub(crate) progress: ProgressCell,
 }
 
 impl JobContext {
@@ -217,6 +219,22 @@ impl JobContext {
     /// Client of the artifact API, to read inputs and write outputs as streams.
     pub fn artifacts(&self) -> &ArtifactClient {
         &self.artifacts
+    }
+
+    /// Reports the progress of the attempt: `fraction` done, from 0.0 to 1.0, and an optional
+    /// message, e.g. `"50000 rows read"`. Neither a call nor a wait: only the latest progress is
+    /// kept, and sent with the next grouped heartbeat if it changed since the last one; a handler
+    /// may call it as often as it likes, from any thread (`spawn_blocking` included, through a
+    /// clone of the context).
+    ///
+    /// The Control Plane shows it to the clients (`GET /api/v1/jobs/{id}`) until the attempt
+    /// ends, and keeps the last one. A NaN `fraction` is ignored (the message alone is sent),
+    /// another one is brought back into [0, 1]; a message over 512 characters is truncated.
+    /// Without message, the Control Plane keeps the previous one.
+    pub fn report_progress(&self, fraction: f32, message: Option<String>) {
+        if let Some(progress) = Progress::new(fraction, message) {
+            self.progress.report(progress);
+        }
     }
 }
 

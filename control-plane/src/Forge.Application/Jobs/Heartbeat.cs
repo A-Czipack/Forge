@@ -7,8 +7,14 @@ namespace Forge.Application.Jobs;
 
 /// <summary>A heartbeat of a worker, as received from it, not validated yet: <see cref="Heartbeat"/> checks it.</summary>
 /// <param name="WorkerId">Id of the registered worker.</param>
-/// <param name="LeaseIds">Leases the worker holds, in their text form.</param>
-public sealed record HeartbeatCommand(string? WorkerId, IReadOnlyList<string?>? LeaseIds);
+/// <param name="Leases">Leases the worker holds, each with the progress of its attempt if it reports one.</param>
+public sealed record HeartbeatCommand(string? WorkerId, IReadOnlyList<HeartbeatLease>? Leases);
+
+/// <summary>A lease held by a worker, as sent in its heartbeat (<c>LeaseProgress</c>).</summary>
+/// <param name="LeaseId">The lease, in its text form.</param>
+/// <param name="Progress">Fraction done of its attempt, reported by the worker; null when absent. Normalized by the domain.</param>
+/// <param name="Message">Progress message of its attempt; null when absent. Truncated by the domain.</param>
+public sealed record HeartbeatLease(string? LeaseId, float? Progress = null, string? Message = null);
 
 /// <summary>Outcome of <see cref="Heartbeat"/>.</summary>
 public abstract record HeartbeatResult;
@@ -35,7 +41,8 @@ public sealed record HeartbeatInvalid(IReadOnlyDictionary<string, string[]> Erro
 /// <summary>
 /// Use case: a worker sends its heartbeat (F011), one for all its leases. Each lease it still holds (current and unexpired
 /// lease of a running job, granted to this worker) is extended to now + the lease duration; the others are reported
-/// lost. An extended lease whose job a client asked to cancel is listed in <see cref="HeartbeatRecorded.CancelRequested"/>
+/// lost. The progress a worker reports with a lease it still holds is recorded on the job (F021), in the same update; the
+/// progress of a lost lease is ignored. An extended lease whose job a client asked to cancel is listed in <see cref="HeartbeatRecorded.CancelRequested"/>
 /// at each heartbeat until the attempt ends (F019): the lease keeps being extended, so that the worker stops cleanly. The
 /// heartbeat is also the worker's latest sign of life (<see cref="Worker.LastHeartbeatAt"/>).
 /// </summary>
@@ -58,13 +65,15 @@ public sealed class Heartbeat(IForgeDbContext db, IClock clock, WorkerSettings s
             return new HeartbeatInvalid(errors.ToDictionary());
         }
 
-        // Duplicates merged, in the order of the request.
-        string[] leaseIds = [.. (command.LeaseIds ?? []).Select(id => id ?? string.Empty).Distinct(StringComparer.Ordinal)];
+        // Duplicates merged, in the order of the request: the first entry of a lease is kept, with its progress.
+        HeartbeatLease[] reported = [.. (command.Leases ?? [])
+            .Select(lease => lease with { LeaseId = lease.LeaseId ?? string.Empty })
+            .DistinctBy(lease => lease.LeaseId, StringComparer.Ordinal)];
         var workerId = command.WorkerId;
-        return await OptimisticConcurrency.RetryAsync(db, token => RecordAsync(workerId, leaseIds, token), cancellationToken);
+        return await OptimisticConcurrency.RetryAsync(db, token => RecordAsync(workerId, reported, token), cancellationToken);
     }
 
-    private async Task<HeartbeatResult> RecordAsync(string workerId, string[] leaseIds, CancellationToken cancellationToken)
+    private async Task<HeartbeatResult> RecordAsync(string workerId, HeartbeatLease[] reported, CancellationToken cancellationToken)
     {
         var worker = await db.Workers.SingleOrDefaultAsync(w => w.Id == workerId, cancellationToken);
         if (worker is null || worker.Status == WorkerStatus.Offline)
@@ -72,8 +81,8 @@ public sealed class Heartbeat(IForgeDbContext db, IClock clock, WorkerSettings s
             return new HeartbeatWorkerNotFound(workerId);
         }
 
-        var leases = leaseIds
-            .Select(text => (Text: text, Id: LeaseId.TryParse(text, out var id) ? id : (LeaseId?)null))
+        var leases = reported
+            .Select(lease => (Text: lease.LeaseId!, Id: LeaseId.TryParse(lease.LeaseId, out var id) ? id : (LeaseId?)null, Report: lease))
             .ToList();
         LeaseId[] wanted = [.. leases.Where(lease => lease.Id is not null).Select(lease => lease.Id!.Value).Distinct()];
         var jobs = wanted.Length == 0
@@ -86,12 +95,12 @@ public sealed class Heartbeat(IForgeDbContext db, IClock clock, WorkerSettings s
         var extended = false;
         var lost = new List<string>();
         var cancelRequested = new List<string>();
-        foreach (var (text, id) in leases)
+        foreach (var (text, id, report) in leases)
         {
             if (id is { } leaseId
                 && jobs.Find(job => job.CurrentLease?.Id == leaseId) is { } job
                 && job.CurrentLease!.WorkerId == workerId
-                && job.ExtendLease(leaseId, now, settings.LeaseDuration).IsSuccess)
+                && job.ExtendLease(leaseId, now, settings.LeaseDuration, report.Progress, report.Message).IsSuccess)
             {
                 extended = true;
                 if (job.CancelRequested)
