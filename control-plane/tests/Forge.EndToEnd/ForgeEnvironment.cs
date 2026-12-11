@@ -31,14 +31,16 @@ public sealed class ForgeEnvironment : IAsyncLifetime
     private static readonly TimeSpan _workersTimeout = TimeSpan.FromSeconds(60);
 
     /// <summary>
-    /// Compose variables: ephemeral host ports, and at most 2 jobs at a time per worker so that
-    /// the jobs of a test are shared between the workers whatever the number of CPUs.
+    /// Compose variables: ephemeral host ports, at most 2 jobs at a time per worker so that the
+    /// jobs of a test are shared between the workers whatever the number of CPUs, and a heartbeat
+    /// every second so that a cancellation reaches the worker of its job within a second.
     /// </summary>
     private static readonly Dictionary<string, string> _variables = new()
     {
         ["FORGE_API_PORT"] = "0",
         ["FORGE_POSTGRES_PORT"] = "0",
         ["FORGE_WORKER_CONCURRENCY"] = "2",
+        ["FORGE_HEARTBEAT_INTERVAL"] = "00:00:01",
     };
 
     private readonly string _repositoryRoot = FindRepositoryRoot();

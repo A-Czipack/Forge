@@ -72,6 +72,9 @@ pub struct Lease {
     pub worker_id: String,
     pub expires_at: Instant,
     pub lost: bool,
+    /// Set by [`FakeControlPlane::cancel`]: returned in `cancel_requested` by each heartbeat
+    /// that extends the lease.
+    pub cancel_requested: bool,
     pub outcome: Option<Outcome>,
 }
 
@@ -275,6 +278,13 @@ impl FakeControlPlane {
     pub fn lose_lease(&self, lease_id: &str) {
         self.shared
             .update(|state| state.leases.get_mut(lease_id).unwrap().lost = true);
+    }
+
+    /// Cancels the job of the lease, as a client would: the next heartbeats return the lease in
+    /// `cancel_requested`.
+    pub fn cancel(&self, lease_id: &str) {
+        self.shared
+            .update(|state| state.leases.get_mut(lease_id).unwrap().cancel_requested = true);
     }
 
     /// Forgets every worker, as a Control Plane whose database was reset.
@@ -494,6 +504,7 @@ impl WorkerService for FakeService {
             let lease_ids: Vec<String> =
                 request.leases.iter().map(|l| l.lease_id.clone()).collect();
             let mut lost = Vec::new();
+            let mut cancel_requested = Vec::new();
             let mut extended = false;
             for lease_id in &lease_ids {
                 match state.leases.get_mut(lease_id) {
@@ -505,6 +516,9 @@ impl WorkerService for FakeService {
                     {
                         lease.expires_at = now + lease_duration;
                         extended = true;
+                        if lease.cancel_requested {
+                            cancel_requested.push(lease_id.clone());
+                        }
                     }
                     _ => lost.push(lease_id.clone()),
                 }
@@ -513,7 +527,7 @@ impl WorkerService for FakeService {
             Ok(Response::new(HeartbeatResponse {
                 extended_until: extended
                     .then(|| prost_types::Timestamp::from(SystemTime::now() + lease_duration)),
-                cancel_requested: Vec::new(),
+                cancel_requested,
                 lost,
             }))
         })
@@ -584,6 +598,7 @@ impl FakeService {
                         worker_id: request.worker_id.clone(),
                         expires_at: Instant::now() + lease_duration,
                         lost: false,
+                        cancel_requested: false,
                         outcome: None,
                     },
                 );

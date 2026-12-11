@@ -7,6 +7,8 @@
 //! - lease loop bounded by the concurrency (`FORGE_WORKER_CONCURRENCY`), one task per job;
 //! - one grouped heartbeat for every lease; a lease reported lost, or expired while the
 //!   Control Plane cannot be reached, cancels its handler and drops its outcome;
+//! - cancellation of a job by its client: the handler's token is cancelled and the handler
+//!   has `FORGE_CANCEL_GRACE` to return before it is abandoned;
 //! - report of the outcome (`CompleteJob` / `FailJob`), retried with backoff on transient
 //!   failures while the lease runs;
 //! - reconnection with backoff, at startup or later, and new registration if the Control Plane
@@ -31,8 +33,8 @@ pub use artifacts::{
 };
 pub use async_trait::async_trait;
 pub use config::{
-    CONTROL_PLANE_CA_CERT_VAR, CONTROL_PLANE_URL_VAR, ConfigError, WORKER_CONCURRENCY_VAR,
-    WORKER_ID_VAR, WorkerConfig,
+    CANCEL_GRACE_VAR, CONTROL_PLANE_CA_CERT_VAR, CONTROL_PLANE_URL_VAR, ConfigError,
+    WORKER_CONCURRENCY_VAR, WORKER_ID_VAR, WorkerConfig,
 };
 pub use handler::{JobContext, JobError, JobHandler};
 pub use runtime::{WorkerBuilder, WorkerError};

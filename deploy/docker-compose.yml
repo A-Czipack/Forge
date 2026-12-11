@@ -5,7 +5,7 @@
 #
 # The end-to-end test (F015, control-plane/tests/Forge.EndToEnd) starts this file under its own
 # project name, with two CSV workers (--scale forge-worker-csv=2) and ephemeral host ports
-# (FORGE_API_PORT=0, FORGE_POSTGRES_PORT=0).
+# (FORGE_API_PORT=0, FORGE_POSTGRES_PORT=0), and heartbeats every second (FORGE_HEARTBEAT_INTERVAL).
 #
 # Defaults are local development values: override them in deploy/.env (see .env.example).
 name: forge
@@ -69,6 +69,9 @@ services:
       Kestrel__Certificates__Default__KeyPath: /certs/forge-api.key
       # Artifact contents (F008), kept across restarts in the forge-artifacts volume.
       Artifacts__RootPath: /var/lib/forge/artifacts
+      # Interval of the worker heartbeats (hh:mm:ss); empty = 10 s. Shortened by the end-to-end
+      # test so that a cancellation reaches the worker quickly (F019).
+      Workers__HeartbeatInterval: ${FORGE_HEARTBEAT_INTERVAL:-}
     ports:
       - "${FORGE_API_PORT:-7080}:7080"
     volumes:

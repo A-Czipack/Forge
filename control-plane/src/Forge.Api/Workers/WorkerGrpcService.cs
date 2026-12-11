@@ -112,8 +112,8 @@ internal sealed partial class WorkerGrpcService(
     }
 
     /// <summary>
-    /// Extends the leases the worker still holds and lists the lost ones. <c>cancel_requested</c> stays empty until
-    /// cancellation (F019).
+    /// Extends the leases the worker still holds, lists the lost ones and, in <c>cancel_requested</c>, the extended ones
+    /// whose job a client asked to cancel (F019).
     /// </summary>
     public override async Task<HeartbeatResponse> Heartbeat(HeartbeatRequest request, ServerCallContext context)
     {
@@ -131,6 +131,7 @@ internal sealed partial class WorkerGrpcService(
                     ExtendedUntil = recorded.ExtendedUntil is { } until ? Timestamp.FromDateTimeOffset(until) : null,
                 };
                 response.Lost.Add(recorded.Lost);
+                response.CancelRequested.Add(recorded.CancelRequested);
                 return response;
 
             case HeartbeatWorkerNotFound notFound:

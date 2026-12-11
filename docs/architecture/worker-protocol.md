@@ -110,7 +110,8 @@ message FailJobResponse {}
 
 - Un seul `Heartbeat` par worker pour tous ses baux, toutes les `heartbeat_interval`. Chaque bail encore détenu (bail courant et non expiré d'un job `Running`, accordé à ce worker) est prolongé jusqu'à l'instant du heartbeat + `lease_duration` (jamais raccourci) ; `extended_until` porte cette échéance, absent si aucun bail n'est prolongé (liste vide comprise).
 - `lost` liste, tels qu'envoyés et dans l'ordre de la requête (doublons fusionnés), les `lease_id` mal formés, inconnus, expirés, d'une tentative terminée ou détenus par un autre worker : le worker abandonne le travail et son résultat. Aucun n'est prolongé.
-- Le heartbeat met à jour `last_heartbeat_at` du worker, même sans bail. `cancel_requested` reste vide jusqu'à l'annulation (F019) ; `progress` et `message` sont ignorés jusqu'à F021.
+- `cancel_requested` (F019) liste, tels qu'envoyés et dans l'ordre de la requête, les `lease_id` prolongés par ce heartbeat dont le job porte `cancel_requested` (annulation demandée par le client) : le worker doit arrêter la tentative et rendre compte de son issue ([job-lifecycle.md §5](job-lifecycle.md#5-annulation)). Le bail reste prolongé, pour que le worker s'arrête proprement, et le `lease_id` est renvoyé à chaque heartbeat tant que la tentative n'est pas terminée. Un bail perdu n'y figure jamais.
+- Le heartbeat met à jour `last_heartbeat_at` du worker, même sans bail. `progress` et `message` sont ignorés jusqu'à F021.
 - Erreurs : `worker_id` jamais enregistré ou worker `Offline` ⇒ `NOT_FOUND` (aucun bail prolongé, se réenregistrer) ; `worker_id` invalide ⇒ `INVALID_ARGUMENT`.
 
 ### 2.4 Issue d'une tentative (F011)

@@ -297,7 +297,8 @@ public sealed class Job
 
     /// <summary>
     /// Client cancellation: Queued → Cancelled immediately; Running → <see cref="CancelRequested"/> is set
-    /// and the worker confirms later. A repeated request on a running job is accepted without effect.
+    /// and the worker confirms later. A repeated request on a running job, or a request on a job already
+    /// Cancelled, is accepted without effect (F019 Q1); Succeeded and Failed reject it.
     /// </summary>
     public TransitionResult RequestCancel(DateTimeOffset now)
     {
@@ -309,6 +310,7 @@ public sealed class Job
                 Terminate(JobStatus.Cancelled, now);
                 return TransitionResult.Applied;
             case JobStatus.Running when CancelRequested:
+            case JobStatus.Cancelled:
                 return TransitionResult.Replayed;
             case JobStatus.Running:
                 CancelRequested = true;

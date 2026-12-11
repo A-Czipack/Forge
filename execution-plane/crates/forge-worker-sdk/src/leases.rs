@@ -33,8 +33,15 @@ struct Lease {
     /// clock, never later than the Control Plane's: the instant a heartbeat was sent plus the
     /// lease duration (the Control Plane extends it from the instant it receives it).
     expires_at: Instant,
+    /// Stops the attempt: its handler is dropped and its outcome too.
     cancellation: CancellationToken,
     stop_reason: Option<StopReason>,
+    /// Token of the handler (`JobContext::cancellation`), a child of `cancellation`: cancelled
+    /// alone when the client cancels the job, so that the handler stops by itself and its
+    /// outcome is still reported.
+    handler_cancellation: CancellationToken,
+    /// Instant a heartbeat first returned the lease in `cancel_requested`.
+    cancel_requested_at: Option<Instant>,
 }
 
 /// The leases of the attempts in progress, by lease id.
@@ -44,16 +51,26 @@ pub(crate) struct LeaseRegistry {
 }
 
 impl LeaseRegistry {
-    /// Holds a new lease, cancelled with `cancellation`.
-    pub fn insert(&self, lease_id: &str, expires_at: Instant, cancellation: CancellationToken) {
+    /// Holds a new lease, stopped with `cancellation`; returns the token of its handler, a
+    /// child of `cancellation`.
+    pub fn insert(
+        &self,
+        lease_id: &str,
+        expires_at: Instant,
+        cancellation: CancellationToken,
+    ) -> CancellationToken {
+        let handler_cancellation = cancellation.child_token();
         self.lock().insert(
             lease_id.to_owned(),
             Lease {
                 expires_at,
                 cancellation,
                 stop_reason: None,
+                handler_cancellation: handler_cancellation.clone(),
+                cancel_requested_at: None,
             },
         );
+        handler_cancellation
     }
 
     pub fn remove(&self, lease_id: &str) {
@@ -82,6 +99,29 @@ impl LeaseRegistry {
             lease.stop_reason.get_or_insert(reason);
             lease.cancellation.cancel();
         }
+    }
+
+    /// Records that the client cancelled the job of a lease, at `now`, and cancels the token of
+    /// its handler; the attempt goes on until the handler returns. Returns `true` the first
+    /// time only.
+    pub fn request_cancel(&self, lease_id: &str, now: Instant) -> bool {
+        let mut leases = self.lock();
+        let Some(lease) = leases.get_mut(lease_id) else {
+            return false;
+        };
+        if lease.cancel_requested_at.is_some() {
+            return false;
+        }
+        lease.cancel_requested_at = Some(now);
+        lease.handler_cancellation.cancel();
+        true
+    }
+
+    /// Instant the client's cancellation of the job of a lease was received, if it was.
+    pub fn cancel_requested_at(&self, lease_id: &str) -> Option<Instant> {
+        self.lock()
+            .get(lease_id)
+            .and_then(|lease| lease.cancel_requested_at)
     }
 
     /// Why the attempt of a lease was stopped, if it was.
@@ -136,6 +176,35 @@ mod tests {
 
         assert!(token.is_cancelled());
         assert_eq!(registry.stop_reason("a"), Some(StopReason::Lost));
+    }
+
+    #[test]
+    fn stopping_a_lease_cancels_the_token_of_its_handler_too() {
+        let registry = LeaseRegistry::default();
+        let token = CancellationToken::new();
+        let handler_token = registry.insert("a", Instant::now(), token.clone());
+
+        registry.stop("a", StopReason::Shutdown);
+
+        assert!(handler_token.is_cancelled());
+        assert_eq!(registry.cancel_requested_at("a"), None);
+    }
+
+    #[test]
+    fn a_cancel_request_cancels_the_handler_token_only_once_and_keeps_the_first_instant() {
+        let registry = LeaseRegistry::default();
+        let token = CancellationToken::new();
+        let handler_token = registry.insert("a", Instant::now(), token.clone());
+        let first = Instant::now();
+
+        assert!(registry.request_cancel("a", first));
+        assert!(!registry.request_cancel("a", first + Duration::from_secs(1)));
+        assert!(!registry.request_cancel("unknown", first));
+
+        assert!(handler_token.is_cancelled());
+        assert!(!token.is_cancelled());
+        assert_eq!(registry.cancel_requested_at("a"), Some(first));
+        assert_eq!(registry.stop_reason("a"), None);
     }
 
     #[test]

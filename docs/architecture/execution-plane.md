@@ -88,7 +88,7 @@ Règles du SDK :
 - `FAILED_PRECONDITION` sur `CompleteJob`/`FailJob` ⇒ résultat abandonné sans retentative. Tout autre code définitif arrête le worker en erreur (`WorkerError::Rejected`) pour `RegisterWorker`, `LeaseJobs` et `Heartbeat` ([worker-protocol.md §3](worker-protocol.md#3-codes-derreur)) ; pour `CompleteJob`/`FailJob`, il est journalisé et le résultat abandonné.
 - **Arrêt** (`run_until_shutdown`) : jusqu'au drain de F022, l'arrêt est immédiat : on cesse de prendre des baux, on annule les jobs en cours et abandonne leur résultat (ils seront repris ailleurs après expiration du bail, F016), puis `DeregisterWorker`. F022 ajoutera l'attente des jobs en cours pendant `FORGE_SHUTDOWN_GRACE`.
 - Une panique dans un handler est capturée et convertie en `JobError::Retryable` de code `handler_panicked` ; un job d'un type sans handler échoue en `FATAL unsupported_job_type`.
-- `cancel_requested` est ignoré jusqu'à l'annulation (F019).
+- **Annulation par le client** (F019) : à réception d'un `lease_id` dans `cancel_requested` d'un heartbeat, le SDK annule le jeton du handler (`ctx.cancellation()`), une seule fois, sans interrompre sa tâche : le handler doit observer le jeton. Le bail continue d'être prolongé. Quand le handler rend la main : `Ok` ⇒ `CompleteJob` (le job sera `Succeeded`), `JobError::Retryable` ⇒ `FailJob CANCELLED` (code conservé, `cancelled` pour le worker CSV ; une panique ou un échec de téléversement du résultat aussi), `JobError::Fatal` ⇒ `FailJob FATAL` (une vraie erreur reste visible). S'il n'a pas rendu la main `FORGE_CANCEL_GRACE` après la réception de la demande, sa tâche est abandonnée comme pour un bail perdu (une tâche `spawn_blocking` ne peut pas être tuée : son thread finit seul, mais le slot est rendu) et le SDK envoie `FailJob CANCELLED` code `cancel_grace_exceeded`. Le registre des baux (`leases`) garde, par bail, l'instant de la demande et deux jetons : celui de la tentative (arrêt : bail perdu ou expiré, arrêt du worker ; résultat abandonné) et, son enfant, celui du handler (aussi annulé seul par la demande ; résultat remonté).
 
 ## 5. Worker CSV (`csv.transform`)
 
@@ -139,7 +139,7 @@ Erreurs (code de `FailJob`) :
 | `invalid_encoding` | `Fatal` | UTF-8 invalide ; numéro de ligne dans le message. |
 | `input_not_found` | `Fatal` | Artefact d'entrée inconnu (`404`). |
 | `input_read_failed` / `output_write_failed` | `Retryable` (`Fatal` si le Control Plane refuse la requête : `4xx` hors `408`/`429`) | Lecture de l'entrée ou téléversement de la sortie en échec. |
-| `cancelled` | `Retryable` | Tentative annulée (bail perdu, arrêt) ; son résultat est de toute façon abandonné par le SDK. |
+| `cancelled` | `Retryable` | Tentative annulée : bail perdu ou arrêt (résultat abandonné par le SDK), ou job annulé par le client (le SDK l'envoie en `FailJob CANCELLED`, F019). |
 
 Idempotence : chaque tentative crée son propre artefact de sortie, l'entrée n'est jamais modifiée ; une tentative rejouée produit un nouvel artefact identique, et seul celui de la tentative gagnante est référencé par le résultat. En cas d'échec, le téléversement est interrompu : aucun artefact n'est créé. Les sorties des tentatives perdues restent orphelines jusqu'à leur purge (F029).
 
@@ -151,7 +151,8 @@ Idempotence : chaque tentative crée son propre artefact de sortie, l'entrée n'
 | `FORGE_CONTROL_PLANE_CA_CERT` | — | Chemin d'un certificat PEM à approuver en plus des racines du système (certificat de développement, PKI interne). Un système sans aucune racine (image de conteneur minimale, comme celle du worker CSV) n'approuve que ce certificat. |
 | `FORGE_WORKER_ID` | hostname + pid | Identifiant stable du worker. |
 | `FORGE_WORKER_CONCURRENCY` | nb CPU | Nombre de jobs simultanés. |
+| `FORGE_CANCEL_GRACE` | `10s` | Délai laissé à un handler pour rendre la main après l'annulation de son job par le client (F019) ; au-delà, sa tâche est abandonnée. `0s` = abandon immédiat. |
 | `FORGE_SHUTDOWN_GRACE` | `30s` | Délai d'arrêt gracieux (F022). |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | — | Export OpenTelemetry (F024). |
 
-Une variable vide vaut absente. `FORGE_CONTROL_PLANE_URL` doit être une origine `https://hôte:port` (ni `http://`, ni chemin) ; `FORGE_WORKER_ID` compte 1 à 128 caractères ASCII imprimables (l'identifiant par défaut est réduit à ces caractères) ; `FORGE_WORKER_CONCURRENCY` est un entier ≥ 1. TLS : `rustls` avec le fournisseur cryptographique `ring` pour le gRPC (`tonic`) comme pour les artefacts (`reqwest`) ; `ring::default_provider` est déprécié depuis rustls 0.23.48 (pas d'échange de clés post-quantique) : passer à `aws-lc-rs` est une décision à part (compilation C avec CMake).
+Une variable vide vaut absente. `FORGE_CONTROL_PLANE_URL` doit être une origine `https://hôte:port` (ni `http://`, ni chemin) ; `FORGE_WORKER_ID` compte 1 à 128 caractères ASCII imprimables (l'identifiant par défaut est réduit à ces caractères) ; `FORGE_WORKER_CONCURRENCY` est un entier ≥ 1 ; `FORGE_CANCEL_GRACE` est un entier suivi de son unité, `ms`, `s`, `m` ou `h` (`500ms`, `10s`). TLS : `rustls` avec le fournisseur cryptographique `ring` pour le gRPC (`tonic`) comme pour les artefacts (`reqwest`) ; `ring::default_provider` est déprécié depuis rustls 0.23.48 (pas d'échange de clés post-quantique) : passer à `aws-lc-rs` est une décision à part (compilation C avec CMake).

@@ -105,7 +105,9 @@ Depuis F016, le `LeaseReaper` ([control-plane.md §6](control-plane.md#6-tâches
 3. Job `Running` → `cancel_requested = true` ; le prochain heartbeat renvoie le `lease_id` dans `cancel_requested`. Le SDK déclenche le `CancellationToken` du handler ; le worker confirme via `FailJob(reason=Cancelled)` → `Cancelled`.
 4. Si le worker ne répond plus, l'expiration du bail conclut en `Cancelled` (pas de retry).
 5. Si le worker rend compte d'une autre issue alors que `cancel_requested` est posé : `CompleteJob` → `Succeeded` (le travail est fait), `FailJob(Fatal)` → `Failed`, `FailJob(Retryable)` → `Cancelled` (pas de retry). Une confirmation `FailJob(Cancelled)` sans demande d'annulation est refusée, job inchangé (décision du 2026-12-10, F004).
-6. Job terminal → `409 Conflict`.
+6. Job `Succeeded` ou `Failed` → `409 Conflict`. Job déjà `Cancelled` → `202` sans effet : l'annulation est idempotente, un client qui rejoue sa demande voit son intention satisfaite (décision Q1 de F019).
+
+Côté SDK ([execution-plane.md §4](execution-plane.md#4-boucle-dexécution-du-sdk)) : le handler qui rend `Retryable` après la demande est confirmé par `FailJob(Cancelled)` (tentative `Cancelled`) ; un handler qui ne rend pas la main dans `FORGE_CANCEL_GRACE` est abandonné et la tentative confirmée `FailJob(Cancelled)` code `cancel_grace_exceeded`.
 
 ## 6. Timeout d'exécution
 

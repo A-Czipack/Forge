@@ -84,6 +84,17 @@ public static partial class JobEndpoints
                 return Task.CompletedTask;
             });
 
+        jobs.MapPost("/{id:guid}/cancel", CancelAsync)
+            .WithName("CancelJob")
+            .WithSummary("Cancel a job.")
+            .WithDescription(
+                "Without body. A Queued job (waiting for a retry included) is Cancelled at once and never leased. A Running job "
+                + "stays Running with cancelRequested true until its worker stops it: the job then ends Cancelled, or Succeeded or "
+                + "Failed if the worker reports that outcome first. Idempotent: 202 without effect for a job already Cancelled or "
+                + "whose cancellation was already requested. 409 with the extension currentStatus for a Succeeded or Failed job.")
+            .ProducesProblem(StatusCodes.Status404NotFound)
+            .ProducesProblem(StatusCodes.Status409Conflict);
+
         return endpoints;
     }
 
@@ -202,6 +213,39 @@ public static partial class JobEndpoints
         }
     }
 
+    private static async Task<Results<Accepted<CancelJobResponse>, ProblemHttpResult>> CancelAsync(
+        [Description("Id of the job to cancel.")] Guid id,
+        [FromServices] CancelJob cancelJob,
+        [FromServices] ILoggerFactory loggerFactory,
+        CancellationToken cancellationToken)
+    {
+        if (id == Guid.Empty)
+        {
+            return JobNotFound(id);
+        }
+
+        switch (await cancelJob.ExecuteAsync(new JobId(id), cancellationToken))
+        {
+            case CancelledJobNotFound:
+                return JobNotFound(id);
+
+            case CancelledJobFinished finished:
+                return TypedResults.Problem(
+                    statusCode: StatusCodes.Status409Conflict,
+                    title: "A finished job cannot be cancelled.",
+                    detail: $"Job {id} is {finished.Job.Status}: it cannot be cancelled.",
+                    extensions: new Dictionary<string, object?> { ["currentStatus"] = finished.Job.Status.ToString() });
+
+            case CancelAccepted accepted:
+                var logger = loggerFactory.CreateLogger(typeof(JobEndpoints).FullName!);
+                LogCancellationRequested(logger, id, accepted.Job.Status);
+                return TypedResults.Accepted(Location(id), CancelJobResponse.From(accepted.Job));
+
+            default:
+                throw new InvalidOperationException("Unexpected cancellation result.");
+        }
+    }
+
     private static async Task<Results<Ok<JobResponse>, ProblemHttpResult>> GetAsync(
         [Description("Job id, as returned by the submission.")] Guid id,
         [FromServices] GetJob getJob,
@@ -290,4 +334,7 @@ public static partial class JobEndpoints
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Failed job {OriginalJobId} retried manually as job {JobId}.")]
     private static partial void LogJobRetried(ILogger logger, Guid originalJobId, Guid jobId);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Cancellation of job {JobId} requested: the job is {Status}.")]
+    private static partial void LogCancellationRequested(ILogger logger, Guid jobId, JobStatus status);
 }

@@ -28,6 +28,13 @@ use crate::artifacts::ArtifactClient;
 /// at its next `.await`; work done outside it (such as `spawn_blocking`) should watch the
 /// token.
 ///
+/// When the client cancels the job, the token is cancelled too but the handler is not
+/// interrupted: it should stop and return. Its outcome is then reported as follows: `Ok` still
+/// completes the job (the work is done), [`JobError::Retryable`] becomes `FailJob CANCELLED`
+/// with its code, [`JobError::Fatal`] stays `FailJob FATAL`. A handler that has not returned
+/// `FORGE_CANCEL_GRACE` after the cancellation (10 s by default) is dropped and the attempt
+/// reported `FailJob CANCELLED cancel_grace_exceeded`.
+///
 /// # Example
 ///
 /// ```
@@ -185,8 +192,9 @@ impl JobContext {
         &self.lease_id
     }
 
-    /// Cancelled when the attempt must stop: lease lost or expired, worker stopping. Its
-    /// result is then dropped.
+    /// Cancelled when the attempt must stop: lease lost or expired, worker stopping (its result
+    /// is then dropped), or job cancelled by its client (the handler should then return, see
+    /// [`JobHandler`]).
     pub fn cancellation(&self) -> &CancellationToken {
         &self.cancellation
     }

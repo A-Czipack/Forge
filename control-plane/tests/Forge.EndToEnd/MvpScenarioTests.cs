@@ -10,7 +10,8 @@ namespace Forge.EndToEnd;
 
 /// <summary>
 /// End-to-end scenario of the MVP (F015): a CSV uploaded through the REST API, transformed by the
-/// CSV workers of the deployment, and the outputs downloaded; then a job whose payload is invalid.
+/// CSV workers of the deployment, and the outputs downloaded; then a job whose payload is invalid,
+/// and a job cancelled while a worker transforms a large file (F019).
 /// </summary>
 public sealed class MvpScenarioTests(ForgeEnvironment environment) : IClassFixture<ForgeEnvironment>
 {
@@ -83,6 +84,9 @@ public sealed class MvpScenarioTests(ForgeEnvironment environment) : IClassFixtu
 
     private const int ReferenceRows = 6;
 
+    /// <summary>Rows of the large CSV of the cancellation: about 570 MB, several seconds of work for a worker.</summary>
+    private const long LargeCsvRows = 16L << 20;
+
     [Fact(Skip = ForgeEnvironment.SkipReason, SkipUnless = nameof(ForgeEnvironment.IsEnabled), SkipType = typeof(ForgeEnvironment))]
     public async Task Csv_transform_jobs_succeed_on_both_workers_and_give_the_expected_outputs()
     {
@@ -131,6 +135,65 @@ public sealed class MvpScenarioTests(ForgeEnvironment environment) : IClassFixtu
         Assert.Equal("invalid_payload", job.GetProperty("error").GetProperty("code").GetString());
         var attempt = Assert.Single(job.GetProperty("attempts").EnumerateArray());
         Assert.Equal("Fatal", attempt.GetProperty("outcome").GetString());
+    }
+
+    [Fact(Skip = ForgeEnvironment.SkipReason, SkipUnless = nameof(ForgeEnvironment.IsEnabled), SkipType = typeof(ForgeEnvironment))]
+    public async Task A_job_cancelled_while_a_worker_transforms_a_large_file_ends_cancelled_without_output()
+    {
+        var input = await UploadLargeCsvAsync();
+        var id = await SubmitAsync(new JsonObject { ["input"] = input });
+        await WaitForStatusAsync(id, "Running");
+
+        using var response = await environment.Api.PostAsync($"/api/v1/jobs/{id}/cancel", content: null, _cancellationToken);
+
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        var accepted = await response.Content.ReadFromJsonAsync<JsonElement>(_cancellationToken);
+        Assert.Equal("Running", accepted.GetProperty("status").GetString());
+        Assert.True(accepted.GetProperty("cancelRequested").GetBoolean());
+
+        var job = (await WaitForTerminalStatusAsync([id]))[id];
+
+        Assert.True(job.GetProperty("status").GetString() == "Cancelled", job.GetRawText());
+        Assert.Equal(JsonValueKind.Null, job.GetProperty("result").ValueKind);
+        Assert.Equal(1, job.GetProperty("attemptCount").GetInt32());
+        var attempt = Assert.Single(job.GetProperty("attempts").EnumerateArray());
+        Assert.Equal("Cancelled", attempt.GetProperty("outcome").GetString());
+        Assert.Equal("cancelled", attempt.GetProperty("error").GetProperty("code").GetString());
+    }
+
+    /// <summary>Uploads a generated CSV of <see cref="LargeCsvRows"/> rows and returns its reference.</summary>
+    private async Task<string> UploadLargeCsvAsync()
+    {
+        using var content = new GeneratedCsvContent(LargeCsvRows);
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/api/v1/artifacts") { Content = content };
+        request.Headers.Add("X-Forge-Filename", "large.csv");
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromMinutes(5));
+
+        using var response = await environment.Api.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var artifact = await response.Content.ReadFromJsonAsync<JsonElement>(_cancellationToken);
+        return artifact.GetProperty("uri").GetString()!;
+    }
+
+    /// <summary>Polls the job until it has <paramref name="status"/>, within <see cref="_completionTimeout"/>.</summary>
+    private async Task WaitForStatusAsync(Guid id, string status)
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (true)
+        {
+            var job = await environment.Api.GetFromJsonAsync<JsonElement>($"/api/v1/jobs/{id}", _cancellationToken);
+            var current = job.GetProperty("status").GetString();
+            if (current == status)
+            {
+                return;
+            }
+
+            Assert.False(IsTerminal(job), $"Job {id} ended {current} before being {status}: {job}");
+            Assert.True(stopwatch.Elapsed < _completionTimeout, $"Job {id} not {status} within {_completionTimeout.TotalSeconds} s: {job}");
+            await Task.Delay(_pollInterval, _cancellationToken);
+        }
     }
 
     /// <summary>Uploads <c>Data/customers.csv</c> and returns its reference (<c>artifact://{id}</c>).</summary>
@@ -203,4 +266,49 @@ public sealed class MvpScenarioTests(ForgeEnvironment environment) : IClassFixtu
     }
 
     private sealed record Transformation(string Name, string Payload, string ExpectedOutput, int RowsOut);
+
+    /// <summary>
+    /// A CSV of <c>id,name,country</c> generated while it is sent, of a known length: rows of 34 bytes
+    /// (<c>0000000001,customer-0000000001,FR</c> and a line feed).
+    /// </summary>
+    private sealed class GeneratedCsvContent : HttpContent
+    {
+        private const string Header = "id,name,country\n";
+        private const int RowLength = 34;
+        private const int RowsPerChunk = 4096;
+
+        private readonly long _rows;
+
+        public GeneratedCsvContent(long rows)
+        {
+            _rows = rows;
+            Headers.ContentType = new MediaTypeHeaderValue("text/csv") { CharSet = "utf-8" };
+        }
+
+        protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context) =>
+            await SerializeToStreamAsync(stream, context, CancellationToken.None);
+
+        protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context, CancellationToken cancellationToken)
+        {
+            await stream.WriteAsync(Encoding.ASCII.GetBytes(Header), cancellationToken);
+            var buffer = new byte[RowLength * RowsPerChunk];
+            for (var first = 0L; first < _rows; first += RowsPerChunk)
+            {
+                var count = (int)Math.Min(RowsPerChunk, _rows - first);
+                for (var index = 0; index < count; index++)
+                {
+                    var id = (first + index + 1).ToString("D10", System.Globalization.CultureInfo.InvariantCulture);
+                    Encoding.ASCII.GetBytes($"{id},customer-{id},FR\n", buffer.AsSpan(index * RowLength, RowLength));
+                }
+
+                await stream.WriteAsync(buffer.AsMemory(0, count * RowLength), cancellationToken);
+            }
+        }
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = Header.Length + (_rows * RowLength);
+            return true;
+        }
+    }
 }

@@ -207,6 +207,8 @@ struct Worker {
     registrations: AtomicU64,
     register_lock: tokio::sync::Mutex<()>,
     retry: RetryPolicy,
+    /// Time a handler has to return once its job is cancelled by its client.
+    cancel_grace: Duration,
     /// Cancelled when the worker stops; parent of the cancellation of every attempt.
     stop: CancellationToken,
 }
@@ -255,6 +257,7 @@ impl Worker {
             registrations: AtomicU64::new(0),
             register_lock: tokio::sync::Mutex::new(()),
             retry,
+            cancel_grace: config.cancel_grace(),
             stop: CancellationToken::new(),
         })
     }
@@ -477,11 +480,19 @@ impl Worker {
                             self.leases.extend(lease_id, sent_at + lease_duration);
                         }
                     }
-                    if !response.cancel_requested.is_empty() {
-                        debug!(
-                            leases = ?response.cancel_requested,
-                            "cancellation requests ignored (F019)"
-                        );
+                    let received_at = Instant::now();
+                    for lease_id in &response.cancel_requested {
+                        let held =
+                            lease_ids.contains(lease_id) && !lost.contains(lease_id.as_str());
+                        if !held {
+                            debug!(lease_id = %lease_id, "cancellation of a lease not held, ignored");
+                        } else if self.leases.request_cancel(lease_id, received_at) {
+                            info!(
+                                lease_id = %lease_id,
+                                grace = ?self.cancel_grace,
+                                "job cancelled by its client, cancelling its handler"
+                            );
+                        }
                     }
                 }
                 Err(status) if status.code() == Code::NotFound => {
@@ -524,10 +535,14 @@ impl Worker {
             let _slot = permit;
             let cancellation = self.stop.child_token();
             let expires_at = received_at + self.timings().lease_duration;
-            self.leases
-                .insert(&job.lease_id, expires_at, cancellation.clone());
+            let handler_cancellation =
+                self.leases
+                    .insert(&job.lease_id, expires_at, cancellation.clone());
             info!("attempt started");
-            match self.execute(&job, &cancellation).await {
+            match self
+                .execute(&job, &cancellation, handler_cancellation)
+                .await
+            {
                 Ok(outcome) => self.report(&job, outcome, &cancellation).await,
                 Err(reason) => warn!(reason = reason.as_str(), "attempt stopped, outcome dropped"),
             }
@@ -538,11 +553,14 @@ impl Worker {
     }
 
     /// Runs the handler in a task of its own, until it ends or the attempt is stopped (lease
-    /// lost or expired, worker stopping): the handler is then dropped.
+    /// lost or expired, worker stopping): the handler is then dropped. Once the client cancels
+    /// the job, the handler has the cancel grace to return; beyond, it is dropped and the
+    /// attempt fails with the retryable code `cancel_grace_exceeded`, reported as cancelled.
     async fn execute(
         &self,
         job: &LeasedJob,
         cancellation: &CancellationToken,
+        handler_cancellation: CancellationToken,
     ) -> Result<Result<Value, JobError>, StopReason> {
         let Some(handler) = self.handlers.get(job.job_type.as_str()).cloned() else {
             return Ok(Err(JobError::fatal(
@@ -561,7 +579,7 @@ impl Worker {
             job_type: job.job_type.clone(),
             attempt: job.attempt,
             lease_id: job.lease_id.clone(),
-            cancellation: cancellation.clone(),
+            cancellation: handler_cancellation.clone(),
             artifacts: self.artifacts.for_job(&job.job_id),
         };
         let mut task =
@@ -572,7 +590,13 @@ impl Worker {
                 .leases
                 .expires_at(&job.lease_id)
                 .unwrap_or_else(Instant::now);
+            let grace_ends_at = self
+                .leases
+                .cancel_requested_at(&job.lease_id)
+                .map(|requested_at| requested_at + self.cancel_grace);
             tokio::select! {
+                // An outcome wins over a stop or a grace that ends at the same time.
+                biased;
                 joined = &mut task => {
                     return Ok(match joined {
                         Ok(outcome) => outcome,
@@ -592,6 +616,30 @@ impl Worker {
                         self.leases.stop(&job.lease_id, StopReason::Expired);
                         task.abort();
                         return Err(StopReason::Expired);
+                    }
+                }
+                // Until the client cancels the job, wakes up when it does (the token of the
+                // handler may also be cancelled by a stop, handled above); then waits for the
+                // end of the grace.
+                () = async {
+                    match grace_ends_at {
+                        Some(ends_at) => sleep_until(ends_at).await,
+                        None => handler_cancellation.cancelled().await,
+                    }
+                } => {
+                    if grace_ends_at.is_some() {
+                        task.abort();
+                        warn!(
+                            grace = ?self.cancel_grace,
+                            "the handler did not return within the cancel grace, abandoning it"
+                        );
+                        return Ok(Err(JobError::retryable(
+                            "cancel_grace_exceeded",
+                            anyhow!(
+                                "the handler did not return within {:?} of the cancellation of the job",
+                                self.cancel_grace
+                            ),
+                        )));
                     }
                 }
             }
@@ -625,13 +673,19 @@ impl Worker {
                 })
             }
             Err(error) => {
-                warn!(
-                    code = error.code(),
-                    retryable = error.is_retryable(),
-                    error = %error.message(),
-                    "attempt failed"
-                );
-                Report::Fail(fail_request(&job.lease_id, &error))
+                let cancel_requested = self.leases.cancel_requested_at(&job.lease_id).is_some();
+                let request = fail_request(&job.lease_id, &error, cancel_requested);
+                if request.kind() == FailureKind::Cancelled {
+                    info!(code = error.code(), error = %error.message(), "attempt cancelled");
+                } else {
+                    warn!(
+                        code = error.code(),
+                        retryable = error.is_retryable(),
+                        error = %error.message(),
+                        "attempt failed"
+                    );
+                }
+                Report::Fail(request)
             }
         };
 
@@ -802,11 +856,13 @@ impl Worker {
     }
 }
 
-fn fail_request(lease_id: &str, error: &JobError) -> FailJobRequest {
-    let kind = if error.is_retryable() {
-        FailureKind::Retryable
-    } else {
-        FailureKind::Fatal
+/// The `FailJob` of an error. Once the client cancelled the job, a retryable error confirms the
+/// cancellation (`CANCELLED`, its code kept); a fatal one stays a real error.
+fn fail_request(lease_id: &str, error: &JobError, cancel_requested: bool) -> FailJobRequest {
+    let kind = match (error.is_retryable(), cancel_requested) {
+        (true, true) => FailureKind::Cancelled,
+        (true, false) => FailureKind::Retryable,
+        (false, _) => FailureKind::Fatal,
     };
     FailJobRequest {
         lease_id: lease_id.to_owned(),
@@ -932,14 +988,39 @@ mod tests {
         let retryable = fail_request(
             "lease",
             &JobError::retryable("network_error", anyhow!("cut")),
+            false,
         );
-        let fatal = fail_request("lease", &JobError::fatal("invalid_payload", anyhow!("bad")));
+        let fatal = fail_request(
+            "lease",
+            &JobError::fatal("invalid_payload", anyhow!("bad")),
+            false,
+        );
 
         assert_eq!(retryable.kind(), FailureKind::Retryable);
         assert_eq!(retryable.error_code, "network_error");
         assert_eq!(retryable.error_message, "cut");
         assert_eq!(fatal.kind(), FailureKind::Fatal);
         assert_eq!(fatal.lease_id, "lease");
+    }
+
+    #[test]
+    fn once_the_job_is_cancelled_a_retryable_error_confirms_it_and_a_fatal_one_stays_fatal() {
+        let cancelled = fail_request(
+            "lease",
+            &JobError::retryable("cancelled", anyhow!("stopped at line 2048")),
+            true,
+        );
+        let fatal = fail_request(
+            "lease",
+            &JobError::fatal("malformed_csv", anyhow!("line 3")),
+            true,
+        );
+
+        assert_eq!(cancelled.kind(), FailureKind::Cancelled);
+        assert_eq!(cancelled.error_code, "cancelled");
+        assert_eq!(cancelled.error_message, "stopped at line 2048");
+        assert_eq!(fatal.kind(), FailureKind::Fatal);
+        assert_eq!(fatal.error_code, "malformed_csv");
     }
 
     #[test]

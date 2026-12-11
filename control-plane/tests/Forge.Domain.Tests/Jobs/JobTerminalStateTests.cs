@@ -2,7 +2,10 @@ using Forge.Domain.Jobs;
 
 namespace Forge.Domain.Tests.Jobs;
 
-/// <summary>A terminal status is final: every transition is rejected and leaves the job unchanged.</summary>
+/// <summary>
+/// A terminal status is final: every transition is rejected and leaves the job unchanged, except a cancellation of a
+/// job already Cancelled, accepted without effect (F019 Q1).
+/// </summary>
 public sealed class JobTerminalStateTests : JobTestBase
 {
     public static TheoryData<JobStatus> TerminalStatuses => [JobStatus.Succeeded, JobStatus.Failed, JobStatus.Cancelled];
@@ -44,9 +47,22 @@ public sealed class JobTerminalStateTests : JobTestBase
         AssertRejectedWithoutEffect(status, (job, now) => job.ExpireLease(now, Retry, NoJitter), DomainErrorCode.InvalidTransition);
 
     [Theory]
-    [MemberData(nameof(TerminalStatuses))]
+    [InlineData(JobStatus.Succeeded)]
+    [InlineData(JobStatus.Failed)]
     public void RequestCancel_is_rejected(JobStatus status) =>
         AssertRejectedWithoutEffect(status, (job, now) => job.RequestCancel(now), DomainErrorCode.InvalidTransition);
+
+    [Fact]
+    public void RequestCancel_on_a_cancelled_job_is_accepted_without_effect()
+    {
+        var job = JobIn(JobStatus.Cancelled);
+        var before = Snapshot(job);
+        Now += LeaseDuration * 2;
+
+        AssertReplayed(job.RequestCancel(Now));
+
+        Assert.Equal(before, Snapshot(job));
+    }
 
     private void AssertRejectedWithoutEffect(JobStatus status, Func<Job, DateTimeOffset, TransitionResult> transition, DomainErrorCode expected)
     {

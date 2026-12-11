@@ -35,7 +35,7 @@ Préfixe `/api/v1`, JSON, erreurs au format `application/problem+json` (RFC 9457
 | `GET` | `/jobs/{id}` | État, tentatives, résultat ou dernière erreur. |
 | `GET` | `/jobs?type=&status=&errorCode=&retryOf=&cursor=` | Liste paginée (curseur) ; `?status=Failed` est la dead letter. |
 | `POST` | `/jobs/{id}/retry` | Relancer un job `Failed` en créant un nouveau job lié (`retryOf`). → `202` + `Location`, ou `409` s'il n'est pas `Failed`. |
-| `POST` | `/jobs/{id}/cancel` | Demande d'annulation. → `202`, ou `409` si terminal. |
+| `POST` | `/jobs/{id}/cancel` | Annuler un job (F019). → `202 { id, status, cancelRequested }`, ou `409` s'il est `Succeeded` ou `Failed`. |
 | `POST` | `/artifacts` | Téléverser un fichier (flux). → `201 { id, uri, sizeBytes, sha256, contentType }`. |
 | `GET` | `/artifacts/{id}` | Télécharger un fichier (flux), `ETag` = sha256. |
 | `GET` | `/workers` | Workers enregistrés, leurs capacités et leur dernier signe de vie (diagnostic). |
@@ -63,6 +63,14 @@ Dead letter et relance manuelle (F018, cas d'usage `RetryJob`) :
 - `RetryJob` lit l'original, construit un `SubmitJobCommand` (avec `RetryOf`) et passe par `SubmitJob` : validation contre le catalogue courant (type retiré ⇒ `400` `code: "unknown_job_type"` ; payload au-delà du `maxPayloadBytes` actuel ⇒ `400` `errors.payload` ; `maxAttempts`, donné ou hérité, au-delà du `maxMaxAttempts` actuel ⇒ `400` `errors.maxAttempts`) et idempotence de la soumission. `Idempotency-Key` : même relance (même original, même `maxAttempts` effectif) ⇒ `200` + job existant ; même clé pour une autre requête, soumission comprise ⇒ `409` (extension `jobId`). La clé est rangée sous le `client_id` du nouveau job, celui de l'original (`anonymous` jusqu'à F023). Sans clé, deux appels créent deux jobs.
 - Réponses : `202` + `Location` + `{ id, status, createdAt }` ; `404` problem+json (identifiant inconnu ou qui n'est pas un UUID) ; `409` problem+json si l'original n'est pas `Failed`, avec l'extension `currentStatus` (statut courant ; `status` est le code HTTP en RFC 9457, décision Q4 de F018) ; `400` pour un corps invalide (JSON qui n'est pas un objet, `maxAttempts` qui n'est pas un entier JSON) ; `415` si un corps non vide n'est pas du JSON. Le corps et ses erreurs sont vérifiés avant l'existence du job.
 - Chaque relance qui crée un job est journalisée en `Information` (`OriginalJobId`, `JobId`, catégorie `Forge.Api.Jobs.JobEndpoints`). Pas d'auteur ni de restriction aux jobs du client avant F023.
+
+Annulation (F019, cas d'usage `CancelJob`, transition `Job.RequestCancel`) :
+
+- `POST /jobs/{id}/cancel`, sans corps. Job `Queued` (y compris en attente de backoff, F017) ⇒ `Cancelled` aussitôt (`finishedAt` renseigné), il ne sera jamais attribué ; job `Running` ⇒ `cancelRequested = true`, il reste `Running` et son worker l'apprend à son prochain heartbeat ([worker-protocol.md §2.3](worker-protocol.md#23-heartbeat-f011)), puis l'issue qu'il remonte conclut le job ([job-lifecycle.md §5](job-lifecycle.md#5-annulation)).
+- Idempotente : une demande répétée sur un job `Running` déjà marqué, ou sur un job déjà `Cancelled` (décision Q1 de F019), répond `202` sans rien modifier (`row_version` compris).
+- Réponses : `202` + `Location` (le job) + `{ id, status, cancelRequested }`, statut après la demande (`Cancelled` ou `Running`) ; `404` problem+json (identifiant inconnu ou qui n'est pas un UUID) ; `409` problem+json pour un job `Succeeded` ou `Failed`, avec l'extension `currentStatus` (décision Q4 de F019, comme F018).
+- Un conflit de concurrence (job attribué ou terminé pendant la demande) est repris depuis une nouvelle lecture (`OptimisticConcurrency`) : la demande s'applique au nouvel état.
+- Chaque demande acceptée est journalisée en `Information` (`JobId`, `Status`, catégorie `Forge.Api.Jobs.JobEndpoints`). Pas de restriction aux jobs du client avant F023.
 
 Artefacts (F008, cas d'usage `UploadArtifact` et `DownloadArtifact`, [ADR-0009](../adr/0009-donnees-volumineuses-par-reference.md)) :
 

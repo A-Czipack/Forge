@@ -66,6 +66,7 @@ builder.Services.AddSingleton<IClock, SystemClock>();
 builder.Services.AddSingleton<IRandom, SystemRandom>();
 builder.Services.AddScoped<SubmitJob>();
 builder.Services.AddScoped<RetryJob>();
+builder.Services.AddScoped<CancelJob>();
 builder.Services.AddScoped<GetJob>();
 builder.Services.AddScoped<ListJobs>();
 builder.Services.AddScoped<UploadArtifact>();

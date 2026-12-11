@@ -327,6 +327,60 @@
         }
       }
     },
+    "/api/v1/jobs/{id}/cancel": {
+      "post": {
+        "tags": [
+          "Jobs"
+        ],
+        "summary": "Cancel a job.",
+        "description": "Without body. A Queued job (waiting for a retry included) is Cancelled at once and never leased. A Running job stays Running with cancelRequested true until its worker stops it: the job then ends Cancelled, or Succeeded or Failed if the worker reports that outcome first. Idempotent: 202 without effect for a job already Cancelled or whose cancellation was already requested. 409 with the extension currentStatus for a Succeeded or Failed job.",
+        "operationId": "CancelJob",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the job to cancel.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CancelJobResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/artifacts": {
       "post": {
         "tags": [
@@ -559,6 +613,30 @@
           "LeaseExpired"
         ],
         "description": "Outcome of an Attempt."
+      },
+      "CancelJobResponse": {
+        "required": [
+          "id",
+          "status",
+          "cancelRequested"
+        ],
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Job id.",
+            "format": "uuid"
+          },
+          "status": {
+            "description": "Status after the request: Cancelled for a job that was queued (or already Cancelled), Running for a job in progress until its worker stops it.",
+            "$ref": "#/components/schemas/JobStatus"
+          },
+          "cancelRequested": {
+            "type": "boolean",
+            "description": "True when the cancellation of a running job was requested from its worker."
+          }
+        },
+        "description": "Job whose cancellation `POST /api/v1/jobs/{id}/cancel` accepted."
       },
       "HttpValidationProblemDetails": {
         "type": "object",
