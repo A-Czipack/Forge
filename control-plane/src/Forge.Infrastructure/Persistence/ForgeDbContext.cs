@@ -180,6 +180,7 @@ public sealed class ForgeDbContext(DbContextOptions<ForgeDbContext> options) : D
         job.Property(j => j.CreatedAt);
         job.Property(j => j.StartedAt);
         job.Property(j => j.FinishedAt);
+        job.Property(j => j.RetryOf).HasColumnName("retry_of_job_id");
         job.Property<long>(RowVersion).IsConcurrencyToken();
         job.Ignore(j => j.CurrentLease);
 
@@ -223,6 +224,14 @@ public sealed class ForgeDbContext(DbContextOptions<ForgeDbContext> options) : D
         job.HasIndex(j => new { j.Status, j.CreatedAt })
             .HasDatabaseName("ix_jobs_status_created_at")
             .IsDescending(false, true);
+
+        // Manual retry (F018): the retries of a job survive its purge (F029), unlinked.
+        job.HasOne<Job>()
+            .WithMany()
+            .HasForeignKey(j => j.RetryOf)
+            .HasConstraintName("fk_jobs_jobs_retry_of_job_id")
+            .OnDelete(DeleteBehavior.SetNull);
+        job.HasIndex(j => j.RetryOf).HasDatabaseName("ix_jobs_retry_of_job_id");
     }
 
     private static void ConfigureAttempts(EntityTypeBuilder<Attempt> attempt)

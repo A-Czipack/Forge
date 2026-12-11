@@ -9,6 +9,7 @@ erDiagram
     jobs ||--o{ job_attempts : "a"
     workers ||--o{ job_attempts : "exécute"
     artifacts }o--o| jobs : "produit par"
+    jobs }o--o| jobs : "relance de"
 
     jobs {
         uuid id PK "UUIDv7"
@@ -30,6 +31,7 @@ erDiagram
         jsonb trace_context
         text last_error_code
         text last_error_message
+        uuid retry_of_job_id FK
         timestamptz created_at
         timestamptz started_at
         timestamptz finished_at
@@ -79,6 +81,7 @@ erDiagram
 | `UNIQUE job_attempts (job_id, attempt)` | `ux_job_attempts_job_id_attempt` | Tentatives d'un job, dans l'ordre. |
 | `job_attempts (worker_id)` | `ix_job_attempts_worker_id` | Clé étrangère vers `workers`. |
 | `artifacts (produced_by_job_id)` | `ix_artifacts_produced_by_job_id` | Clé étrangère vers `jobs`. |
+| `jobs (retry_of_job_id)` | `ix_jobs_retry_of_job_id` | Relances d'un job (`GET /jobs?retryOf=`, F018) et clé étrangère vers `jobs`. |
 
 ## 3. Requête de prise de bail (F010)
 
@@ -113,4 +116,5 @@ puis chargement EF Core des jobs verrouillés (avec leurs tentatives), `Job.Leas
 - `payload` et `result` plafonnés (1 Mio) ; au-delà, passer par un artefact.
 - `artifacts` (F008) : métadonnées d'un contenu rangé dans le stockage d'artefacts sous `storage_key` (clé relative, propre au stockage). Ligne insérée une seule fois, une fois le contenu complet, et jamais mise à jour. `CHECK size_bytes >= 0` et `sha256 ~ '^[0-9a-f]{64}$'`. `file_name` : nom donné au téléversement (`X-Forge-Filename`), null sinon. `produced_by_job_id` → `jobs` avec `ON DELETE SET NULL` (l'artefact survit à la purge de son job) : job dont la tentative a téléversé l'artefact, donné par l'en-tête `X-Forge-Job-Id` que le SDK worker envoie pour tout artefact créé par un handler (F013) ; null pour un artefact téléversé par une application.
 - `workers` (F009) : une ligne par `worker_id`, jamais supprimée, mise à jour à chaque enregistrement (upsert), désenregistrement et heartbeat. `job_types` (`text[]`) sans doublon, dans l'ordre de déclaration ; `labels` null si le worker n'en déclare pas ; `registered_at` = dernier enregistrement ; `last_heartbeat_at` = dernier signe de vie (enregistrement ou heartbeat, F011), jamais null (migration `AddWorkerRegistration`, qui reprend `registered_at` pour les lignes existantes). Pas de `row_version` : le dernier enregistrement gagne.
+- `retry_of_job_id` (F018, migration `AddJobRetryOf`) : job `Failed` dont ce job est la relance manuelle, null pour un job soumis. Clé étrangère vers `jobs` avec `ON DELETE SET NULL` : la purge de l'original (F029) ne supprime pas ses relances. Le filtre `errorCode` de la liste porte sur `last_error_code`, sans index : combiné à `status = 'Failed'`, il est servi par `ix_jobs_status_created_at` (à mesurer si la dead letter grossit).
 - Rétention (Q5, réponse du 2026-12-09) : jobs terminés conservés 30 jours, artefacts 7 jours ; purge livrée par F029.

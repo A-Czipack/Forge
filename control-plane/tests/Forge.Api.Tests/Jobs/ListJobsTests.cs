@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text.Json;
+using Forge.Domain.Jobs;
 using static Forge.Api.Tests.Jobs.JobTestData;
 
 namespace Forge.Api.Tests.Jobs;
@@ -8,7 +9,10 @@ namespace Forge.Api.Tests.Jobs;
 public sealed class ListJobsTests(ForgeApiDatabaseFactory factory)
 {
     private static readonly string[] _itemFields =
-        ["attemptCount", "createdAt", "finishedAt", "id", "labels", "maxAttempts", "startedAt", "status", "type"];
+        ["attemptCount", "createdAt", "errorCode", "finishedAt", "id", "labels", "maxAttempts", "startedAt", "status", "type"];
+
+    // Without jitter: 5 s before attempt 2.
+    private static readonly RetryPolicy _retry = new(TimeSpan.FromSeconds(5), TimeSpan.FromMinutes(5), 0);
 
     private readonly JobTestData _data = new(factory);
     private readonly CancellationToken _cancellationToken = TestContext.Current.CancellationToken;
@@ -105,6 +109,7 @@ public sealed class ListJobsTests(ForgeApiDatabaseFactory factory)
         Assert.Equal(startedAt, item.GetProperty("startedAt").GetDateTimeOffset());
         Assert.Equal(finishedAt, item.GetProperty("finishedAt").GetDateTimeOffset());
         Assert.Equal(queued.Id.Value, items[1].GetProperty("id").GetGuid());
+        Assert.Equal(JsonValueKind.Null, item.GetProperty("errorCode").ValueKind);
         Assert.Equal(JsonValueKind.Null, items[1].GetProperty("labels").ValueKind);
         Assert.Equal(JsonValueKind.Null, items[1].GetProperty("startedAt").ValueKind);
         Assert.Equal(JsonValueKind.Null, items[1].GetProperty("finishedAt").ValueKind);
@@ -138,9 +143,52 @@ public sealed class ListJobsTests(ForgeApiDatabaseFactory factory)
     }
 
     [Fact]
+    public async Task The_error_code_filter_keeps_the_jobs_whose_last_error_has_this_code_and_combines_with_the_status()
+    {
+        var type = NewJobType();
+        var expired = NewJob(type, maxAttempts: 1);
+        Apply(expired.Lease(WorkerId, expired.CreatedAt.AddSeconds(1), LeaseDuration));
+        Apply(expired.ExpireLease(expired.CreatedAt.AddSeconds(1) + LeaseDuration, _retry, 0.5));
+        var unreadable = NewJob(type);
+        Apply(unreadable.Lease(WorkerId, unreadable.CreatedAt.AddSeconds(1), LeaseDuration));
+        Apply(unreadable.Fail(unreadable.CurrentLease!.Id, FailureKind.Fatal, new ExecutionError("input_read_failed", "No such artifact."), unreadable.CreatedAt.AddSeconds(2), _retry, 0.5));
+
+        // Queued again after an expired lease: its last error is LeaseExpired too.
+        var requeued = NewJob(type, maxAttempts: 2);
+        Apply(requeued.Lease(WorkerId, requeued.CreatedAt.AddSeconds(1), LeaseDuration));
+        Apply(requeued.ExpireLease(requeued.CreatedAt.AddSeconds(1) + LeaseDuration, _retry, 0.5));
+        var queued = NewJob(type);
+        await _data.SaveAsync(expired, unreadable, requeued, queued);
+        Assert.Equal((JobStatus.Failed, JobStatus.Failed, JobStatus.Queued), (expired.Status, unreadable.Status, requeued.Status));
+
+        var deadLetter = (await ListOkAsync($"type={type}&status=Failed&errorCode=LeaseExpired")).GetProperty("items").EnumerateArray().ToList();
+
+        var item = Assert.Single(deadLetter);
+        Assert.Equal(expired.Id.Value, item.GetProperty("id").GetGuid());
+        Assert.Equal("LeaseExpired", item.GetProperty("errorCode").GetString());
+        Assert.Equal([unreadable.Id.Value], await ListIdsAsync($"type={type}&status=Failed&errorCode=input_read_failed"));
+        Assert.Equal(
+            new[] { expired, requeued }.Select(job => job.Id.Value).Order(),
+            (await ListIdsAsync($"type={type}&errorCode=LeaseExpired")).Order());
+        Assert.Empty(await ListIdsAsync($"type={type}&errorCode=leaseexpired"));
+
+        var codes = (await ListOkAsync($"type={type}")).GetProperty("items").EnumerateArray()
+            .ToDictionary(element => element.GetProperty("id").GetGuid(), element => element.GetProperty("errorCode").GetString());
+        Assert.Equal("LeaseExpired", codes[requeued.Id.Value]);
+        Assert.Equal("input_read_failed", codes[unreadable.Id.Value]);
+        Assert.Null(codes[queued.Id.Value]);
+    }
+
+    [Fact]
+    public async Task An_error_code_of_128_characters_is_accepted()
+    {
+        Assert.Empty(await ListIdsAsync($"type={NewJobType()}&errorCode={new string('E', 128)}"));
+    }
+
+    [Fact]
     public async Task Empty_parameters_count_as_absent()
     {
-        var page = await ListOkAsync("type=&status=&limit=&cursor=");
+        var page = await ListOkAsync("type=&status=&limit=&cursor=&errorCode=&retryOf=");
 
         Assert.InRange(page.GetProperty("items").GetArrayLength(), 0, 20);
     }
@@ -161,6 +209,9 @@ public sealed class ListJobsTests(ForgeApiDatabaseFactory factory)
     [InlineData("cursor=not-a-cursor", "cursor")]
     [InlineData("cursor=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "cursor")]
     [InlineData("cursor=AAAA", "cursor")]
+    [InlineData("errorCode=EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE", "errorCode")]
+    [InlineData("retryOf=not-a-uuid", "retryOf")]
+    [InlineData("retryOf=00000000-0000-0000-0000-000000000000", "retryOf")]
     public async Task An_invalid_parameter_is_400_naming_it(string query, string field)
     {
         using var response = await ListAsync(query);
@@ -172,10 +223,12 @@ public sealed class ListJobsTests(ForgeApiDatabaseFactory factory)
     [Fact]
     public async Task Every_invalid_parameter_is_reported_at_once()
     {
-        using var response = await ListAsync("type=Bad&status=Done&limit=0&cursor=x");
+        using var response = await ListAsync($"type=Bad&status=Done&limit=0&cursor=x&errorCode={new string('E', 129)}&retryOf=x");
 
         var errors = await AssertValidationProblemAsync(response);
-        Assert.Equal(["cursor", "limit", "status", "type"], errors.EnumerateObject().Select(property => property.Name).Order(StringComparer.Ordinal));
+        Assert.Equal(
+            ["cursor", "errorCode", "limit", "retryOf", "status", "type"],
+            errors.EnumerateObject().Select(property => property.Name).Order(StringComparer.Ordinal));
     }
 
     private async Task<HttpResponseMessage> ListAsync(string query)

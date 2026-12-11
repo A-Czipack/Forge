@@ -138,6 +138,24 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "errorCode",
+            "in": "query",
+            "description": "Only the jobs whose last error has exactly this code, e.g. 'LeaseExpired'. With status=Failed: the dead letter of this cause.",
+            "schema": {
+              "maxLength": 128,
+              "type": "string"
+            }
+          },
+          {
+            "name": "retryOf",
+            "in": "query",
+            "description": "Only the manual retries of this job, by its id.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
           }
         ],
         "responses": {
@@ -197,6 +215,107 @@
           },
           "404": {
             "description": "Not Found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/jobs/{id}/retry": {
+      "post": {
+        "tags": [
+          "Jobs"
+        ],
+        "summary": "Retry a Failed job.",
+        "description": "Submits a new job with the type, payload, labels and timeoutSeconds of the Failed job, and its maxAttempts unless the body gives one; its retryOf is the id of the Failed job, which is left unchanged. Answers like a submission: 202 with the Location of the new job. The new job is validated against the current catalogue: 400 with the extension code 'unknown_job_type' when its type has left it, 400 errors.payload when the payload exceeds the current maxPayloadBytes of the type. 409 with the extension currentStatus when the job is not Failed. With an Idempotency-Key already used by the client: 200 and the existing job when it is the same retry (same Failed job, same effective maxAttempts), 409 with the extension jobId otherwise.",
+        "operationId": "RetryJob",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the Failed job to retry.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Makes the retry idempotent for the client: 1 to 255 printable ASCII characters. An empty value counts as absent.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RetryJobRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubmitJobResponse"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubmitJobResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HttpValidationProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Unsupported Media Type",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -590,6 +709,7 @@
           "timeoutSeconds",
           "attemptCount",
           "cancelRequested",
+          "retryOf",
           "createdAt",
           "availableAt",
           "startedAt",
@@ -648,6 +768,14 @@
           "cancelRequested": {
             "type": "boolean",
             "description": "True when a cancellation was requested while the job was running."
+          },
+          "retryOf": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "description": "Id of the Failed job this job is a manual retry of (POST /api/v1/jobs/{id}/retry); null for a job submitted normally.",
+            "format": "uuid"
           },
           "createdAt": {
             "type": "string",
@@ -728,6 +856,7 @@
           "attemptCount",
           "maxAttempts",
           "labels",
+          "errorCode",
           "createdAt",
           "startedAt",
           "finishedAt"
@@ -767,6 +896,13 @@
             },
             "description": "Key/value pairs classifying the job, as submitted; null when it has none."
           },
+          "errorCode": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "description": "Code of the last error of the job, e.g. 'LeaseExpired', whatever its status; null when no attempt has failed."
+          },
           "createdAt": {
             "type": "string",
             "description": "Submission time, UTC.",
@@ -789,7 +925,7 @@
             "format": "date-time"
           }
         },
-        "description": "A job in a list: its state, without payload, result, error or attempts (see `GET /api/v1/jobs/{id}`)."
+        "description": "A job in a list: its state, without payload, result, error message or attempts (see `GET /api/v1/jobs/{id}`)."
       },
       "JobTypeListResponse": {
         "required": [
@@ -892,6 +1028,20 @@
             ]
           }
         }
+      },
+      "RetryJobRequest": {
+        "type": "object",
+        "properties": {
+          "maxAttempts": {
+            "type": [
+              "null",
+              "integer"
+            ],
+            "description": "Maximum number of attempts of the new job, from 1 to the maxMaxAttempts of the job type. Default: the maxAttempts of the failed job.",
+            "format": "int32"
+          }
+        },
+        "description": "Body of `POST /api/v1/jobs/{id}/retry`, optional."
       },
       "SubmitJobRequest": {
         "required": [

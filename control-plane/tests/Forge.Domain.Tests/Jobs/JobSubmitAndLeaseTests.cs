@@ -17,6 +17,7 @@ public sealed class JobSubmitAndLeaseTests : JobTestBase
         Assert.Equal(5, job.MaxAttempts);
         Assert.Equal(ClientId, job.ClientId);
         Assert.Null(job.IdempotencyKey);
+        Assert.Null(job.RetryOf);
         Assert.Empty(job.Attempts);
         Assert.Null(job.CurrentLease);
         Assert.False(job.CancelRequested);
@@ -49,6 +50,24 @@ public sealed class JobSubmitAndLeaseTests : JobTestBase
 
         Assert.Equal(ClientId, job.ClientId);
         Assert.Equal("order-42", job.IdempotencyKey);
+    }
+
+    [Fact]
+    public void Submit_of_a_retry_links_the_new_job_to_the_failed_one_and_leaves_it_as_it_is()
+    {
+        var failed = JobIn(JobStatus.Failed);
+        var before = Snapshot(failed);
+        Now += TimeSpan.FromMinutes(5);
+
+        var retry = Job.Submit(failed.Type, failed.Payload, failed.MaxAttempts, failed.Timeout, failed.Labels, failed.ClientId, null, Now, failed.Id);
+
+        Assert.Equal(failed.Id, retry.RetryOf);
+        Assert.NotEqual(failed.Id, retry.Id);
+        Assert.Equal(JobStatus.Queued, retry.Status);
+        Assert.Equal(0, retry.AttemptCount);
+        Assert.Null(retry.LastError);
+        Assert.Equal(Now, retry.CreatedAt);
+        Assert.Equal(before, Snapshot(failed));
     }
 
     [Fact]

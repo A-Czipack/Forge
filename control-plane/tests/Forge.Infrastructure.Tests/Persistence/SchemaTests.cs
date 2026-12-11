@@ -17,6 +17,7 @@ public sealed class SchemaTests(PostgresDatabase database)
         { "ux_jobs_client_id_idempotency_key", "CREATE UNIQUE INDEX ux_jobs_client_id_idempotency_key ON public.jobs USING btree (client_id, idempotency_key) WHERE (idempotency_key IS NOT NULL)" },
         { "ix_jobs_created_at", "CREATE INDEX ix_jobs_created_at ON public.jobs USING btree (created_at DESC)" },
         { "ix_jobs_status_created_at", "CREATE INDEX ix_jobs_status_created_at ON public.jobs USING btree (status, created_at DESC)" },
+        { "ix_jobs_retry_of_job_id", "CREATE INDEX ix_jobs_retry_of_job_id ON public.jobs USING btree (retry_of_job_id)" },
     };
 
     [Theory]

@@ -28,7 +28,7 @@ Règles :
 
 - Seul le Control Plane effectue les transitions, via les méthodes du domaine (`Forge.Domain`).
 - Toute transition depuis `Running` déclenchée par un worker exige un `lease_id` correspondant à la tentative courante et non expiré (**fencing**). Sinon : rejet (`FAILED_PRECONDITION`), le worker abandonne le résultat.
-- Un état terminal est définitif.
+- Un état terminal est définitif. La relance manuelle d'un job `Failed` (F018, `POST /jobs/{id}/retry`) ne le rouvre pas : elle crée un nouveau job `Queued`, lié à l'original par `retryOf`, avec ses propres tentatives.
 - `cancel_requested` est un drapeau, pas un statut : il est posé sur un job `Running` et transmis au worker par le heartbeat.
 - Rejouer `CompleteJob` / `FailJob` avec le `lease_id` et l'issue déjà appliqués est accepté sans effet (idempotence) ; avec une autre issue, c'est un rejet de fencing.
 

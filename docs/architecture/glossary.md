@@ -18,4 +18,5 @@
 | **Execution Plane** | Ensemble des workers Rust. |
 | **Application cliente** | Système tiers qui soumet des jobs et consulte leur état via l'API REST. |
 | **Clé d'idempotence** | Identifiant fourni par le client à la soumission ; deux soumissions avec la même clé renvoient le même job. |
-| **Dead letter** | État final `Failed` d'un job après épuisement des tentatives ; conservé pour diagnostic et relance manuelle. |
+| **Dead letter** | État final `Failed` d'un job après épuisement des tentatives ; conservé pour diagnostic et relance manuelle (`GET /jobs?status=Failed&errorCode=`). |
+| **Relance (retry manuel)** | Nouveau job créé à partir d'un job `Failed` (`POST /jobs/{id}/retry`), lié à lui par `retryOf` ; l'original reste `Failed`. À distinguer des tentatives automatiques (`Attempt`) d'un même job. |

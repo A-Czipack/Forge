@@ -11,7 +11,8 @@ namespace Forge.Application.Jobs;
 /// The job type must be in the catalogue, which gives the defaults and bounds of the submission (F014).
 /// A submission with an idempotency key already used by the client creates nothing: it returns the
 /// existing job when the submission is the same, a conflict otherwise. "The same" compares the
-/// effective values (defaults applied) and the payload as JSON (key order and whitespace ignored).
+/// effective values (defaults applied), the payload as JSON (key order and whitespace ignored) and the job retried, if any
+/// (F018): a submission and a retry never match.
 /// </summary>
 public sealed class SubmitJob(IForgeDbContext db, IClock clock, JobTypeCatalog catalog)
 {
@@ -66,7 +67,8 @@ public sealed class SubmitJob(IForgeDbContext db, IClock clock, JobTypeCatalog c
             submission.Labels,
             command.ClientId,
             key,
-            clock.UtcNow);
+            clock.UtcNow,
+            submission.RetryOf);
         db.Jobs.Add(job);
         try
         {
@@ -153,8 +155,11 @@ public sealed class SubmitJob(IForgeDbContext db, IClock clock, JobTypeCatalog c
                 definition!.Type,
                 payload!.Value,
                 command.MaxAttempts ?? definition.DefaultMaxAttempts,
-                command.TimeoutSeconds is { } seconds ? TimeSpan.FromSeconds(seconds) : definition.DefaultTimeout,
-                labels)
+                command.TimeoutSeconds is { } seconds ? TimeSpan.FromSeconds(seconds)
+                    : command.RetryOf is null ? definition.DefaultTimeout
+                    : null,
+                labels,
+                command.RetryOf)
             : null;
     }
 
@@ -181,14 +186,16 @@ public sealed class SubmitJob(IForgeDbContext db, IClock clock, JobTypeCatalog c
         JsonElement Payload,
         int MaxAttempts,
         TimeSpan? Timeout,
-        IReadOnlyDictionary<string, string>? Labels)
+        IReadOnlyDictionary<string, string>? Labels,
+        JobId? RetryOf)
     {
         public bool Matches(Job job) =>
             job.Type == Type
             && JsonElement.DeepEquals(job.Payload, Payload)
             && job.MaxAttempts == MaxAttempts
             && job.Timeout == Timeout
-            && SameLabels(job.Labels, Labels);
+            && SameLabels(job.Labels, Labels)
+            && job.RetryOf == RetryOf;
 
         // No labels and an empty set of labels are the same (Job.Submit stores both as null).
         private static bool SameLabels(IReadOnlyDictionary<string, string>? stored, IReadOnlyDictionary<string, string>? submitted) =>

@@ -25,7 +25,8 @@ public sealed class Job
         TimeSpan? timeout,
         string clientId,
         string? idempotencyKey,
-        DateTimeOffset createdAt)
+        DateTimeOffset createdAt,
+        JobId? retryOf)
     {
         Id = id;
         Type = type;
@@ -37,6 +38,7 @@ public sealed class Job
         Status = JobStatus.Queued;
         CreatedAt = createdAt;
         AvailableAt = createdAt;
+        RetryOf = retryOf;
     }
 
     public JobId Id { get; }
@@ -60,6 +62,12 @@ public sealed class Job
 
     /// <summary>Key given by the client to make its submission idempotent; unique per <see cref="ClientId"/>.</summary>
     public string? IdempotencyKey { get; }
+
+    /// <summary>
+    /// The <see cref="JobStatus.Failed"/> job this job is a manual retry of (F018); null for a job submitted normally.
+    /// The original job is left as it is: a terminal status stays final.
+    /// </summary>
+    public JobId? RetryOf { get; }
 
     public JobStatus Status { get; private set; }
 
@@ -102,7 +110,10 @@ public sealed class Job
     private Attempt? CurrentAttempt => _attempts.MaxBy(attempt => attempt.Number);
 
     /// <summary>Creates a job accepted for execution, in the <see cref="JobStatus.Queued"/> status.</summary>
-    /// <remarks>Empty <paramref name="labels"/> are stored as none (null).</remarks>
+    /// <remarks>
+    /// Empty <paramref name="labels"/> are stored as none (null). <paramref name="retryOf"/> is the failed job this job
+    /// retries (<see cref="RetryOf"/>); null for a job submitted normally.
+    /// </remarks>
     public static Job Submit(
         JobType type,
         JsonElement payload,
@@ -111,7 +122,8 @@ public sealed class Job
         IReadOnlyDictionary<string, string>? labels,
         string clientId,
         string? idempotencyKey,
-        DateTimeOffset now)
+        DateTimeOffset now,
+        JobId? retryOf = null)
     {
         ArgumentNullException.ThrowIfNull(type);
         ArgumentOutOfRangeException.ThrowIfLessThan(maxAttempts, 1);
@@ -123,7 +135,7 @@ public sealed class Job
         ArgumentException.ThrowIfNullOrWhiteSpace(clientId);
         EnsureIdempotencyKey(idempotencyKey);
         Time.EnsureUtc(now, nameof(now));
-        return new Job(JobId.New(now), type, EnsureObject(payload, nameof(payload)), maxAttempts, timeout, clientId, idempotencyKey, now)
+        return new Job(JobId.New(now), type, EnsureObject(payload, nameof(payload)), maxAttempts, timeout, clientId, idempotencyKey, now, retryOf)
         {
             Labels = CopyLabels(labels),
         };

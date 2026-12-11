@@ -26,8 +26,11 @@ internal static class TestJobTypes
     /// <summary>Declared only by the workers of the test of <c>GET /api/v1/job-types</c>.</summary>
     public const string Listed = "api_tests.listed";
 
+    /// <summary>Leased only by the worker of the test of a manual retry run to success (F018).</summary>
+    public const string Retried = "api_tests.retried";
+
     /// <summary>Every type above, configured like <see cref="Large"/> unless said otherwise.</summary>
-    public static readonly string[] All = [Large, Bounded, Other, Notified, LeaseWakeUp, Listed];
+    public static readonly string[] All = [Large, Bounded, Other, Notified, LeaseWakeUp, Listed, Retried];
 
     public static void Configure(IWebHostBuilder builder)
     {

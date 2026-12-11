@@ -16,7 +16,7 @@ public sealed record JobListResponse(
     }
 }
 
-/// <summary>A job in a list: its state, without payload, result, error or attempts (see <c>GET /api/v1/jobs/{id}</c>).</summary>
+/// <summary>A job in a list: its state, without payload, result, error message or attempts (see <c>GET /api/v1/jobs/{id}</c>).</summary>
 public sealed record JobSummaryResponse(
     [property: Description("Job id (UUIDv7).")] Guid Id,
     [property: Description("Job type, e.g. 'csv.transform'.")] string Type,
@@ -24,6 +24,7 @@ public sealed record JobSummaryResponse(
     [property: Description("Number of attempts started so far.")] int AttemptCount,
     [property: Description("Maximum number of attempts.")] int MaxAttempts,
     [property: Description("Key/value pairs classifying the job, as submitted; null when it has none.")] IReadOnlyDictionary<string, string>? Labels,
+    [property: Description("Code of the last error of the job, e.g. 'LeaseExpired', whatever its status; null when no attempt has failed.")] string? ErrorCode,
     [property: Description("Submission time, UTC.")] DateTimeOffset CreatedAt,
     [property: Description("Start of the first attempt, UTC; null until then.")] DateTimeOffset? StartedAt,
     [property: Description("Time the job reached a terminal status, UTC; null until then.")] DateTimeOffset? FinishedAt)
@@ -38,6 +39,7 @@ public sealed record JobSummaryResponse(
             job.AttemptCount,
             job.MaxAttempts,
             job.Labels,
+            job.ErrorCode,
             job.CreatedAt,
             job.StartedAt,
             job.FinishedAt);

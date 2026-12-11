@@ -75,6 +75,40 @@ public sealed class JobPersistenceTests(PostgresDatabase database)
     }
 
     [Fact]
+    public async Task A_retry_round_trips_with_its_link_which_the_deletion_of_the_failed_job_clears()
+    {
+        var original = NewJob();
+        await AddAsync(original);
+        original = await UpdateAsync(original.Id, loaded => loaded.Lease(PostgresDatabase.WorkerIds[0], _now, _leaseDuration));
+        var leaseId = original.CurrentLease!.Id;
+        original = await UpdateAsync(original.Id, loaded => loaded.Fail(
+            leaseId,
+            FailureKind.Fatal,
+            new ExecutionError("input_read_failed", "No such artifact."),
+            _now,
+            new RetryPolicy(TimeSpan.FromSeconds(5), TimeSpan.FromMinutes(5), 0.2),
+            draw: 0.5));
+        Advance();
+        var retry = NewJob(retryOf: original.Id);
+        await AddAsync(retry);
+        await AssertStoredAsync(retry);
+
+        await using (var scope = database.CreateScope())
+        {
+            var found = await Db(scope).Jobs.Where(job => job.RetryOf == original.Id).Select(job => job.Id).ToListAsync(_cancellationToken);
+            Assert.Equal([retry.Id], found);
+            await Db(scope).Jobs.Where(job => job.Id == original.Id).ExecuteDeleteAsync(_cancellationToken);
+        }
+
+        await using (var scope = database.CreateScope())
+        {
+            var stored = await LoadAsync(Db(scope), retry.Id);
+            Assert.Null(stored.RetryOf);
+            Assert.Equal(JobStatus.Queued, stored.Status);
+        }
+    }
+
+    [Fact]
     public async Task A_job_is_found_by_the_idempotency_key_of_its_client_only()
     {
         var key = $"order-{Guid.NewGuid()}";
@@ -121,7 +155,8 @@ public sealed class JobPersistenceTests(PostgresDatabase database)
         string? idempotencyKey = null,
         string clientId = ClientId,
         TimeSpan? timeout = null,
-        IReadOnlyDictionary<string, string>? labels = null) =>
+        IReadOnlyDictionary<string, string>? labels = null,
+        JobId? retryOf = null) =>
         Job.Submit(
             _csvTransform,
             Json("""{ "input": "artifact://in", "operations": [ { "op": "select" } ] }"""),
@@ -130,7 +165,8 @@ public sealed class JobPersistenceTests(PostgresDatabase database)
             labels,
             clientId,
             idempotencyKey,
-            _now);
+            _now,
+            retryOf);
 
     private void Advance() => _now += TimeSpan.FromSeconds(1);
 
@@ -172,6 +208,7 @@ public sealed class JobPersistenceTests(PostgresDatabase database)
         Assert.Equal(expected.Labels, actual.Labels);
         Assert.Equal(expected.ClientId, actual.ClientId);
         Assert.Equal(expected.IdempotencyKey, actual.IdempotencyKey);
+        Assert.Equal(expected.RetryOf, actual.RetryOf);
         Assert.Equal(expected.Status, actual.Status);
         Assert.Equal(expected.AttemptCount, actual.AttemptCount);
         Assert.Equal(expected.Attempts.Select(attempt => attempt.ToString()), actual.Attempts.Select(attempt => attempt.ToString()));

@@ -9,8 +9,10 @@ namespace Forge.Application.Jobs;
 /// <param name="Status">Only the jobs in this status, by its name (<c>Queued</c>, <c>Running</c>…).</param>
 /// <param name="Limit">Maximum number of jobs of the page, as text: an integer from 1 to <see cref="ListJobs.MaxLimit"/>.</param>
 /// <param name="Cursor">The <see cref="JobPage.NextCursor"/> of the previous page; none for the first page.</param>
+/// <param name="ErrorCode">Only the jobs whose last error has this code (F018), e.g. <c>LeaseExpired</c>.</param>
+/// <param name="RetryOf">Only the manual retries of this job (F018), by its id.</param>
 /// <remarks>Null or empty means the parameter was not given.</remarks>
-public sealed record ListJobsQuery(string? Type, string? Status, string? Limit, string? Cursor);
+public sealed record ListJobsQuery(string? Type, string? Status, string? Limit, string? Cursor, string? ErrorCode = null, string? RetryOf = null);
 
 /// <summary>Outcome of <see cref="ListJobs"/>.</summary>
 public abstract record ListJobsResult;
@@ -35,6 +37,9 @@ public sealed class ListJobs(IForgeDbContext db)
 
     public const int MaxLimit = 100;
 
+    /// <summary>Longest error code of the <see cref="Fields.ErrorCode"/> filter.</summary>
+    public const int MaxErrorCodeLength = 128;
+
     /// <summary>Parameter names of the errors, as in the public API.</summary>
     public static class Fields
     {
@@ -42,6 +47,8 @@ public sealed class ListJobs(IForgeDbContext db)
         public const string Status = "status";
         public const string Limit = "limit";
         public const string Cursor = "cursor";
+        public const string ErrorCode = "errorCode";
+        public const string RetryOf = "retryOf";
     }
 
     public async Task<ListJobsResult> ExecuteAsync(ListJobsQuery query, CancellationToken cancellationToken = default)
@@ -66,6 +73,16 @@ public sealed class ListJobs(IForgeDbContext db)
             jobs = jobs.Where(job => job.Status == status);
         }
 
+        if (filter.ErrorCode is { } errorCode)
+        {
+            jobs = jobs.Where(job => job.LastError!.Code == errorCode);
+        }
+
+        if (filter.RetryOf is { } retryOf)
+        {
+            jobs = jobs.Where(job => job.RetryOf == retryOf);
+        }
+
         if (filter.After is { } after)
         {
             // (created_at, id) < (after.CreatedAt, after.Id), written so that the created_at indexes bound the scan.
@@ -86,6 +103,7 @@ public sealed class ListJobs(IForgeDbContext db)
                 job.AttemptCount,
                 job.MaxAttempts,
                 job.Labels,
+                job.LastError!.Code,
                 job.CreatedAt,
                 job.StartedAt,
                 job.FinishedAt))
@@ -131,8 +149,31 @@ public sealed class ListJobs(IForgeDbContext db)
             errors.Add(Fields.Cursor, "The cursor is not valid: pass the nextCursor of a previous page as is.");
         }
 
-        return errors.Count == 0 ? new Filter(type, status, limit, after) : null;
+        string? errorCode = null;
+        if (!string.IsNullOrEmpty(query.ErrorCode))
+        {
+            errorCode = query.ErrorCode;
+            if (errorCode.Length > MaxErrorCodeLength)
+            {
+                errors.Add(Fields.ErrorCode, $"The error code must have 1 to {MaxErrorCodeLength} characters.");
+            }
+        }
+
+        JobId? retryOf = null;
+        if (!string.IsNullOrEmpty(query.RetryOf))
+        {
+            if (Guid.TryParse(query.RetryOf, out var id) && id != Guid.Empty)
+            {
+                retryOf = new JobId(id);
+            }
+            else
+            {
+                errors.Add(Fields.RetryOf, "The retried job must be given by its id, a UUID.");
+            }
+        }
+
+        return errors.Count == 0 ? new Filter(type, status, limit, after, errorCode, retryOf) : null;
     }
 
-    private sealed record Filter(JobType? Type, JobStatus? Status, int Limit, JobCursor? After);
+    private sealed record Filter(JobType? Type, JobStatus? Status, int Limit, JobCursor? After, string? ErrorCode, JobId? RetryOf);
 }

@@ -41,6 +41,12 @@ internal static class ListJobsOpenApi
                 ListJobs.Fields.Cursor => (
                     "The nextCursor of the previous page, as is; none for the first page.",
                     new OpenApiSchema { Type = JsonSchemaType.String }),
+                ListJobs.Fields.ErrorCode => (
+                    "Only the jobs whose last error has exactly this code, e.g. 'LeaseExpired'. With status=Failed: the dead letter of this cause.",
+                    new OpenApiSchema { Type = JsonSchemaType.String, MaxLength = ListJobs.MaxErrorCodeLength }),
+                ListJobs.Fields.RetryOf => (
+                    "Only the manual retries of this job, by its id.",
+                    new OpenApiSchema { Type = JsonSchemaType.String, Format = "uuid" }),
                 _ => (parameter.Description, parameter.Schema),
             };
         }

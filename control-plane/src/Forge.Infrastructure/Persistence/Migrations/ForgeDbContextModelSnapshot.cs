@@ -193,6 +193,10 @@ namespace Forge.Infrastructure.Persistence.Migrations
                         .HasColumnType("jsonb")
                         .HasColumnName("result");
 
+                    b.Property<Guid?>("RetryOf")
+                        .HasColumnType("uuid")
+                        .HasColumnName("retry_of_job_id");
+
                     b.Property<long>("RowVersion")
                         .IsConcurrencyToken()
                         .HasColumnType("bigint")
@@ -247,6 +251,9 @@ namespace Forge.Infrastructure.Persistence.Migrations
                     b.HasIndex("CreatedAt")
                         .IsDescending()
                         .HasDatabaseName("ix_jobs_created_at");
+
+                    b.HasIndex("RetryOf")
+                        .HasDatabaseName("ix_jobs_retry_of_job_id");
 
                     b.HasIndex("_leaseExpiresAt")
                         .HasDatabaseName("ix_jobs_running_lease_expires_at")
@@ -354,6 +361,15 @@ namespace Forge.Infrastructure.Persistence.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
                         .HasConstraintName("fk_job_attempts_workers_worker_id");
+                });
+
+            modelBuilder.Entity("Forge.Domain.Jobs.Job", b =>
+                {
+                    b.HasOne("Forge.Domain.Jobs.Job", null)
+                        .WithMany()
+                        .HasForeignKey("RetryOf")
+                        .OnDelete(DeleteBehavior.SetNull)
+                        .HasConstraintName("fk_jobs_jobs_retry_of_job_id");
                 });
 
             modelBuilder.Entity("Forge.Domain.Jobs.Job", b =>

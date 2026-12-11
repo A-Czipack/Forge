@@ -11,7 +11,7 @@ public sealed class GetJobTests(ForgeApiDatabaseFactory factory)
     private static readonly string[] _fields =
     [
         "attemptCount", "attempts", "availableAt", "cancelRequested", "createdAt", "error", "finishedAt", "id", "labels",
-        "maxAttempts", "payload", "result", "startedAt", "status", "timeoutSeconds", "type",
+        "maxAttempts", "payload", "result", "retryOf", "startedAt", "status", "timeoutSeconds", "type",
     ];
 
     private static readonly string[] _attemptFields = ["error", "finishedAt", "number", "outcome", "startedAt", "workerId"];
@@ -35,7 +35,7 @@ public sealed class GetJobTests(ForgeApiDatabaseFactory factory)
         Assert.Equal(job.CreatedAt, body.GetProperty("availableAt").GetDateTimeOffset());
         Assert.Equal(0, body.GetProperty("attemptCount").GetInt32());
         Assert.False(body.GetProperty("cancelRequested").GetBoolean());
-        AssertNull(body, "startedAt", "finishedAt", "result", "error");
+        AssertNull(body, "startedAt", "finishedAt", "result", "error", "retryOf");
         Assert.Empty(body.GetProperty("attempts").EnumerateArray());
         Assert.Equal("billing", body.GetProperty("labels").GetProperty("tenant").GetString());
     }
