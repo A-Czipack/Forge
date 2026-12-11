@@ -1,0 +1,8 @@
+id,name,email,country,note
+1,Alice Martin,alice@example.com,FR,
+2,"Durand, Bob",bob@example.com,FR,"says ""hi"""
+3,Chloé Müller,,DE,"line one
+line two"
+4,Dan O'Neil,dan@example.com,IE,
+5,Élodie Petit,elodie@example.com,FR,VIP
+6,Frank Li,frank@example.com,CN,

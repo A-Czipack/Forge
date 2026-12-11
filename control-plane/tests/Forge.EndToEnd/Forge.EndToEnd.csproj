@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    End-to-end test of the MVP (F015): drives deploy/docker-compose.yml through the docker CLI
+    and the public HTTPS API only, hence no reference to the Control Plane projects.
+    Skipped unless FORGE_E2E=1 (see ForgeEnvironment).
+  -->
+
+  <ItemGroup>
+    <None Include="Data\**" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

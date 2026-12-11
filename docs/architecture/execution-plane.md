@@ -148,7 +148,7 @@ Idempotence : chaque tentative crée son propre artefact de sortie, l'entrée n'
 | Variable | Défaut | Rôle |
 |---|---|---|
 | `FORGE_CONTROL_PLANE_URL` | — | URL gRPC du Control Plane, en `https://` ([ADR-0013](../adr/0013-tls-sur-tous-les-endpoints-control-plane.md)). |
-| `FORGE_CONTROL_PLANE_CA_CERT` | — | Chemin d'un certificat PEM à approuver en plus des racines du système (certificat de développement, PKI interne). |
+| `FORGE_CONTROL_PLANE_CA_CERT` | — | Chemin d'un certificat PEM à approuver en plus des racines du système (certificat de développement, PKI interne). Un système sans aucune racine (image de conteneur minimale, comme celle du worker CSV) n'approuve que ce certificat. |
 | `FORGE_WORKER_ID` | hostname + pid | Identifiant stable du worker. |
 | `FORGE_WORKER_CONCURRENCY` | nb CPU | Nombre de jobs simultanés. |
 | `FORGE_SHUTDOWN_GRACE` | `30s` | Délai d'arrêt gracieux (F022). |
