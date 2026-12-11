@@ -1,3 +1,5 @@
+using System.Net.Http.Json;
+using System.Text.Json;
 using Forge.Contracts.V1;
 using Forge.Domain.Jobs;
 using Grpc.Core;
@@ -21,6 +23,7 @@ public sealed class FailJobTests(ForgeApiDatabaseFactory factory) : IAsyncDispos
     {
         var (workerId, first) = await _harness.LeaseNewJobAsync(maxAttempts: 2);
         await Client.FailJobAsync(Failure(first.LeaseId, FailureKind.Retryable, "Timeout", "The source did not answer."));
+        Clock.Advance(WorkerProtocolHarness.FirstRetryDelay);
         var last = await _harness.LeaseAsync(workerId);
         Clock.Advance(TimeSpan.FromSeconds(3));
 
@@ -29,6 +32,7 @@ public sealed class FailJobTests(ForgeApiDatabaseFactory factory) : IAsyncDispos
         var job = await _harness.LoadJobAsync(last.JobId);
         Assert.Equal(JobStatus.Failed, job.Status);
         Assert.Equal(Clock.UtcNow, job.FinishedAt);
+        Assert.Equal(JsonValueKind.Null, (await GetJobAsync(last.JobId)).GetProperty("availableAt").ValueKind);
         Assert.Null(job.CurrentLease);
         Assert.Equal(new ExecutionError("Unavailable", "The target is unavailable."), job.LastError);
         Assert.Equal(2, job.AttemptCount);
@@ -39,23 +43,31 @@ public sealed class FailJobTests(ForgeApiDatabaseFactory factory) : IAsyncDispos
     }
 
     [Fact]
-    public async Task A_retryable_failure_with_attempts_left_queues_the_job_again_at_once()
+    public async Task A_retryable_failure_with_attempts_left_queues_the_job_again_after_the_retry_delay()
     {
         var (workerId, first) = await _harness.LeaseNewJobAsync(maxAttempts: 3);
         Clock.Advance(TimeSpan.FromSeconds(3));
+        var failedAt = Clock.UtcNow;
 
         await Client.FailJobAsync(Failure(first.LeaseId, FailureKind.Retryable, "Timeout", "The source did not answer."));
 
         var job = await _harness.LoadJobAsync(first.JobId);
         Assert.Equal(JobStatus.Queued, job.Status);
-        Assert.Equal(Clock.UtcNow, job.AvailableAt);
+        Assert.Equal(failedAt + TimeSpan.FromSeconds(5), job.AvailableAt);
+        var detail = await GetJobAsync(first.JobId);
+        Assert.Equal("Queued", detail.GetProperty("status").GetString());
+        Assert.Equal(failedAt + TimeSpan.FromSeconds(5), detail.GetProperty("availableAt").GetDateTimeOffset());
         Assert.Null(job.CurrentLease);
         Assert.Null(job.FinishedAt);
         Assert.Equal(new ExecutionError("Timeout", "The source did not answer."), job.LastError);
         var attempt = Assert.Single(job.Attempts);
         Assert.Equal(AttemptOutcome.Retryable, attempt.Outcome);
-        Assert.Equal(Clock.UtcNow, attempt.FinishedAt);
+        Assert.Equal(failedAt, attempt.FinishedAt);
 
+        // Not given to a worker during the delay, given at its end.
+        Clock.Advance(TimeSpan.FromSeconds(4));
+        Assert.Empty((await Client.LeaseJobsAsync(new LeaseJobsRequest { WorkerId = workerId, MaxJobs = 1 })).Jobs);
+        Clock.Advance(TimeSpan.FromSeconds(1));
         var second = await _harness.LeaseAsync(workerId);
         Assert.Equal(first.JobId, second.JobId);
         Assert.Equal(2u, second.Attempt);
@@ -72,6 +84,7 @@ public sealed class FailJobTests(ForgeApiDatabaseFactory factory) : IAsyncDispos
         Assert.Equal(JobStatus.Failed, job.Status);
         Assert.Equal(new ExecutionError("InvalidPayload", "The column 'id' does not exist."), job.LastError);
         Assert.Equal(AttemptOutcome.Fatal, Assert.Single(job.Attempts).Outcome);
+        Assert.Equal(JsonValueKind.Null, (await GetJobAsync(leased.JobId)).GetProperty("availableAt").ValueKind);
     }
 
     [Fact]
@@ -81,6 +94,7 @@ public sealed class FailJobTests(ForgeApiDatabaseFactory factory) : IAsyncDispos
         var leasedVersion = await _harness.RowVersionAsync(leased.JobId);
 
         await Client.FailJobAsync(Failure(leased.LeaseId, FailureKind.Retryable, "Timeout"));
+        var failedAt = Clock.UtcNow;
         Clock.Advance(TimeSpan.FromSeconds(5));
         await Client.FailJobAsync(Failure(leased.LeaseId, FailureKind.Retryable, "Other"));
         var otherKind = await Assert.ThrowsAsync<RpcException>(() =>
@@ -91,7 +105,7 @@ public sealed class FailJobTests(ForgeApiDatabaseFactory factory) : IAsyncDispos
         var job = await _harness.LoadJobAsync(leased.JobId);
         Assert.Equal(JobStatus.Queued, job.Status);
         Assert.Equal("Timeout", job.LastError!.Code);
-        Assert.Equal(Clock.UtcNow - TimeSpan.FromSeconds(5), job.AvailableAt);
+        Assert.Equal(failedAt + WorkerProtocolHarness.FirstRetryDelay, job.AvailableAt);
     }
 
     [Fact]
@@ -99,6 +113,7 @@ public sealed class FailJobTests(ForgeApiDatabaseFactory factory) : IAsyncDispos
     {
         var (workerId, first) = await _harness.LeaseNewJobAsync(maxAttempts: 3);
         await Client.FailJobAsync(Failure(first.LeaseId, FailureKind.Retryable, "Timeout"));
+        _harness.Clock.Advance(WorkerProtocolHarness.FirstRetryDelay);
         var second = await _harness.LeaseAsync(workerId);
         var version = await _harness.RowVersionAsync(second.JobId);
 
@@ -177,4 +192,11 @@ public sealed class FailJobTests(ForgeApiDatabaseFactory factory) : IAsyncDispos
 
     private static FailJobRequest Failure(string leaseId, FailureKind kind, string errorCode, string errorMessage = "") =>
         new() { LeaseId = leaseId, Kind = kind, ErrorCode = errorCode, ErrorMessage = errorMessage };
+
+    /// <summary>The job as returned by <c>GET /api/v1/jobs/{id}</c>.</summary>
+    private async Task<JsonElement> GetJobAsync(string jobId)
+    {
+        using var http = _harness.CreateHttpClient();
+        return await http.GetFromJsonAsync<JsonElement>(new Uri($"/api/v1/jobs/{jobId}", UriKind.Relative), TestContext.Current.CancellationToken);
+    }
 }

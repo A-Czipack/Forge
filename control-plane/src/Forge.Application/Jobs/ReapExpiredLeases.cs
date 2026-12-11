@@ -14,10 +14,10 @@ public sealed record ExpiredLease(JobId JobId, LeaseId LeaseId, string WorkerId,
 /// <summary>
 /// Use case: one pass of the lease reaper (F016). Ends the running attempts whose lease is expired at the time of the pass,
 /// the longest expired first, in batches of <see cref="LeaseReaperSettings.BatchSize"/> jobs, one transaction each, as long
-/// as a batch is full. Each job becomes Cancelled if a cancellation was requested, otherwise Queued (available at once)
-/// while attempts remain, otherwise Failed. Safe to run on several instances at once: a lease is expired once.
+/// as a batch is full. Each job becomes Cancelled if a cancellation was requested, otherwise Queued while attempts remain,
+/// available after the delay of the <see cref="RetryPolicy"/> from the time of the pass (F017), otherwise Failed. Safe to run on several instances at once: a lease is expired once.
 /// </summary>
-public sealed class ReapExpiredLeases(IJobQueue queue, IClock clock, LeaseReaperSettings settings)
+public sealed class ReapExpiredLeases(IJobQueue queue, IClock clock, LeaseReaperSettings settings, RetryPolicy retryPolicy, IRandom random)
 {
     /// <summary>
     /// Runs the pass; yields each expired lease once its batch is committed, so that the expirations of the batches already
@@ -29,7 +29,7 @@ public sealed class ReapExpiredLeases(IJobQueue queue, IClock clock, LeaseReaper
         var now = clock.UtcNow;
         while (true)
         {
-            var expired = await queue.ExpireLeasesAsync(now, settings.BatchSize, cancellationToken);
+            var expired = await queue.ExpireLeasesAsync(now, settings.BatchSize, retryPolicy, random, cancellationToken);
             foreach (var lease in expired)
             {
                 yield return lease;

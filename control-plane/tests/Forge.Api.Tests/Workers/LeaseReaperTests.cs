@@ -39,7 +39,7 @@ public sealed class LeaseReaperTests(ForgeApiDatabaseFactory factory)
         Assert.Equal(new ExpiredLease(submitted.Id, LeaseIdOf(first), gone, 1, JobStatus.Queued), expired);
         var job = await harness.LoadJobAsync(first.JobId);
         Assert.Equal(JobStatus.Queued, job.Status);
-        Assert.Equal(passAt, job.AvailableAt);
+        Assert.Equal(passAt + WorkerProtocolHarness.FirstRetryDelay, job.AvailableAt);
         Assert.Null(job.CurrentLease);
         Assert.Null(job.FinishedAt);
         Assert.Equal(1, job.AttemptCount);
@@ -49,8 +49,10 @@ public sealed class LeaseReaperTests(ForgeApiDatabaseFactory factory)
         Assert.Equal(ExecutionError.LeaseExpired, attempt.Error);
         Assert.Equal(passAt, attempt.FinishedAt);
 
-        // Another worker gets it as attempt 2, at once.
+        // Another worker gets it as attempt 2, once the retry delay has passed.
         var other = await harness.RegisterAsync(jobType);
+        Assert.Empty((await harness.Client.LeaseJobsAsync(new LeaseJobsRequest { WorkerId = other, MaxJobs = 1 })).Jobs);
+        harness.Clock.Advance(WorkerProtocolHarness.FirstRetryDelay);
         var second = await harness.LeaseAsync(other);
         Assert.Equal(first.JobId, second.JobId);
         Assert.Equal(2u, second.Attempt);

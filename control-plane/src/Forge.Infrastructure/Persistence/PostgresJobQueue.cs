@@ -74,9 +74,16 @@ internal sealed class PostgresJobQueue(ForgeDbContext db, IClock clock, JobNotif
         return jobs;
     }
 
-    public async Task<IReadOnlyList<ExpiredLease>> ExpireLeasesAsync(DateTimeOffset now, int batchSize, CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyList<ExpiredLease>> ExpireLeasesAsync(
+        DateTimeOffset now,
+        int batchSize,
+        RetryPolicy retryPolicy,
+        IRandom random,
+        CancellationToken cancellationToken = default)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(batchSize, 1);
+        ArgumentNullException.ThrowIfNull(retryPolicy);
+        ArgumentNullException.ThrowIfNull(random);
 
         // At PostgreSQL's precision, as the stored times; the same instant for the selection and the domain.
         now = TruncateToMicroseconds(now);
@@ -112,7 +119,7 @@ internal sealed class PostgresJobQueue(ForgeDbContext db, IClock clock, JobNotif
         {
             var lease = job.CurrentLease!;
             var attempt = job.AttemptCount;
-            var result = job.ExpireLease(now);
+            var result = job.ExpireLease(now, retryPolicy, random.NextDouble());
             if (!result.IsSuccess)
             {
                 // Locked while Running with an expired lease, the job cannot have changed: a failure here is a bug.

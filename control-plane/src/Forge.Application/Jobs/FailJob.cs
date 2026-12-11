@@ -12,10 +12,10 @@ public sealed record FailJobCommand(string? LeaseId, FailureKind? Kind, string? 
 /// <summary>
 /// Use case: a worker reports that an attempt failed (F011). Under the current, unexpired lease of the job, ends the
 /// attempt with the error (<see cref="Job.Fail"/>): a retryable failure queues the job again while attempts remain,
-/// otherwise the job fails and keeps the error. Idempotent: replaying it under the same lease with the same kind succeeds
+/// available after the delay of the <see cref="RetryPolicy"/> (F017), otherwise the job fails and keeps the error. Idempotent: replaying it under the same lease with the same kind succeeds
 /// without effect. The message is cut to <see cref="MaxErrorMessageLength"/> characters.
 /// </summary>
-public sealed class FailJob(IForgeDbContext db, IClock clock)
+public sealed class FailJob(IForgeDbContext db, IClock clock, RetryPolicy retryPolicy, IRandom random)
 {
     /// <summary>Maximum length of an error code.</summary>
     public const int MaxErrorCodeLength = 128;
@@ -68,7 +68,7 @@ public sealed class FailJob(IForgeDbContext db, IClock clock)
                     return JobLeases.Unknown(command.LeaseId!);
                 }
 
-                var transition = job.Fail(leaseId, kind, error, clock.UtcNow);
+                var transition = job.Fail(leaseId, kind, error, clock.UtcNow, retryPolicy, random.NextDouble());
                 return await JobLeases.SaveAsync(db, job, command.LeaseId!, transition, token);
             },
             cancellationToken);

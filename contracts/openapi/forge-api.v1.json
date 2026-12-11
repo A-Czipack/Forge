@@ -591,6 +591,7 @@
           "attemptCount",
           "cancelRequested",
           "createdAt",
+          "availableAt",
           "startedAt",
           "finishedAt",
           "result",
@@ -651,6 +652,14 @@
           "createdAt": {
             "type": "string",
             "description": "Submission time, UTC.",
+            "format": "date-time"
+          },
+          "availableAt": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "description": "Time from which a Queued job may be given to a worker, UTC: its submission, or its next attempt after a retry delay; null in the other statuses.",
             "format": "date-time"
           },
           "startedAt": {

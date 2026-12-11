@@ -35,13 +35,13 @@ public sealed class JobTerminalStateTests : JobTestBase
     public void Fail_with_another_lease_is_rejected(JobStatus status) =>
         AssertRejectedWithoutEffect(
             status,
-            (job, now) => job.Fail(LeaseId.New(now), FailureKind.Retryable, new ExecutionError("Io", "Late."), now),
+            (job, now) => job.Fail(LeaseId.New(now), FailureKind.Retryable, new ExecutionError("Io", "Late."), now, Retry, NoJitter),
             DomainErrorCode.LeaseMismatch);
 
     [Theory]
     [MemberData(nameof(TerminalStatuses))]
     public void ExpireLease_is_rejected(JobStatus status) =>
-        AssertRejectedWithoutEffect(status, (job, now) => job.ExpireLease(now), DomainErrorCode.InvalidTransition);
+        AssertRejectedWithoutEffect(status, (job, now) => job.ExpireLease(now, Retry, NoJitter), DomainErrorCode.InvalidTransition);
 
     [Theory]
     [MemberData(nameof(TerminalStatuses))]

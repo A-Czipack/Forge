@@ -14,6 +14,12 @@ public abstract class JobTestBase
 
     protected static readonly JobType CsvTransform = JobType.Parse("csv.transform");
 
+    /// <summary>The default retry policy: 5 s doubled after each attempt, capped at 5 min, ±20 % of jitter.</summary>
+    protected static readonly RetryPolicy Retry = new(TimeSpan.FromSeconds(5), TimeSpan.FromMinutes(5), 0.2);
+
+    /// <summary>The draw that gives a retry delay without jitter.</summary>
+    protected const double NoJitter = 0.5;
+
     /// <summary>Current time of the test, in UTC; advance it with <c>Now += …</c>.</summary>
     protected DateTimeOffset Now { get; set; } = new(2026, 12, 10, 8, 0, 0, TimeSpan.Zero);
 
@@ -53,7 +59,7 @@ public abstract class JobTestBase
         {
             JobStatus.Running => TransitionResult.Applied,
             JobStatus.Succeeded => job.Complete(leaseId, Json("""{ "output": "artifact://out" }"""), Now),
-            JobStatus.Failed => job.Fail(leaseId, FailureKind.Fatal, new ExecutionError("InvalidPayload", "Bad column."), Now),
+            JobStatus.Failed => job.Fail(leaseId, FailureKind.Fatal, new ExecutionError("InvalidPayload", "Bad column."), Now, Retry, NoJitter),
             _ => throw new ArgumentOutOfRangeException(nameof(status)),
         };
         AssertApplied(result);

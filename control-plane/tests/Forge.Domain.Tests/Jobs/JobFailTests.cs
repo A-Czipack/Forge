@@ -14,7 +14,7 @@ public sealed class JobFailTests : JobTestBase
         var leaseId = Lease(job);
         var error = new ExecutionError("InvalidPayload", "Unknown column 'x'.");
 
-        AssertApplied(job.Fail(leaseId, FailureKind.Fatal, error, Now));
+        AssertApplied(job.Fail(leaseId, FailureKind.Fatal, error, Now, Retry, NoJitter));
 
         Assert.Equal(JobStatus.Failed, job.Status);
         Assert.Equal(error, job.LastError);
@@ -27,16 +27,16 @@ public sealed class JobFailTests : JobTestBase
     }
 
     [Fact]
-    public void Retryable_failure_queues_the_job_again_immediately_while_attempts_remain()
+    public void Retryable_failure_queues_the_job_again_after_the_retry_delay_while_attempts_remain()
     {
         var job = NewJob(maxAttempts: 2);
         var leaseId = Lease(job);
         Now += TimeSpan.FromSeconds(5);
 
-        AssertApplied(job.Fail(leaseId, FailureKind.Retryable, _ioError, Now));
+        AssertApplied(job.Fail(leaseId, FailureKind.Retryable, _ioError, Now, Retry, NoJitter));
 
         Assert.Equal(JobStatus.Queued, job.Status);
-        Assert.Equal(Now, job.AvailableAt);
+        Assert.Equal(Now + TimeSpan.FromSeconds(5), job.AvailableAt);
         Assert.Null(job.CurrentLease);
         Assert.Null(job.FinishedAt);
         Assert.Equal(_ioError, job.LastError);
@@ -49,11 +49,11 @@ public sealed class JobFailTests : JobTestBase
         var job = NewJob(maxAttempts: 3);
         for (var i = 1; i < 3; i++)
         {
-            AssertApplied(job.Fail(Lease(job), FailureKind.Retryable, new ExecutionError("Io", $"Attempt {i}."), Now));
+            AssertApplied(job.Fail(Lease(job), FailureKind.Retryable, new ExecutionError("Io", $"Attempt {i}."), Now, Retry, NoJitter));
         }
 
         var last = new ExecutionError("Io", "Attempt 3.");
-        AssertApplied(job.Fail(Lease(job), FailureKind.Retryable, last, Now));
+        AssertApplied(job.Fail(Lease(job), FailureKind.Retryable, last, Now, Retry, NoJitter));
 
         Assert.Equal(JobStatus.Failed, job.Status);
         Assert.Equal(last, job.LastError);
@@ -69,7 +69,7 @@ public sealed class JobFailTests : JobTestBase
         var leaseId = Lease(job);
         AssertApplied(job.RequestCancel(Now));
 
-        AssertApplied(job.Fail(leaseId, FailureKind.Retryable, _ioError, Now));
+        AssertApplied(job.Fail(leaseId, FailureKind.Retryable, _ioError, Now, Retry, NoJitter));
 
         Assert.Equal(JobStatus.Cancelled, job.Status);
         Assert.Equal(AttemptOutcome.Retryable, Assert.Single(job.Attempts).Outcome);
@@ -83,7 +83,7 @@ public sealed class JobFailTests : JobTestBase
         var leaseId = Lease(job);
         AssertApplied(job.RequestCancel(Now));
 
-        AssertApplied(job.Fail(leaseId, FailureKind.Fatal, _ioError, Now));
+        AssertApplied(job.Fail(leaseId, FailureKind.Fatal, _ioError, Now, Retry, NoJitter));
 
         Assert.Equal(JobStatus.Failed, job.Status);
     }
@@ -96,7 +96,7 @@ public sealed class JobFailTests : JobTestBase
         AssertApplied(job.RequestCancel(Now));
         var error = new ExecutionError("Cancelled", "Cancelled on request.");
 
-        AssertApplied(job.Fail(leaseId, FailureKind.Cancelled, error, Now));
+        AssertApplied(job.Fail(leaseId, FailureKind.Cancelled, error, Now, Retry, NoJitter));
 
         Assert.Equal(JobStatus.Cancelled, job.Status);
         Assert.Null(job.CurrentLease);
@@ -114,7 +114,7 @@ public sealed class JobFailTests : JobTestBase
         var before = Snapshot(job);
 
         AssertRejected(
-            job.Fail(leaseId, FailureKind.Cancelled, new ExecutionError("Cancelled", "Shutdown."), Now),
+            job.Fail(leaseId, FailureKind.Cancelled, new ExecutionError("Cancelled", "Shutdown."), Now, Retry, NoJitter),
             DomainErrorCode.CancellationNotRequested);
 
         Assert.Equal(before, Snapshot(job));
@@ -130,7 +130,7 @@ public sealed class JobFailTests : JobTestBase
         AssertApplied(job.RequestCancel(Now));
         var before = Snapshot(job);
 
-        AssertRejected(job.Fail(LeaseId.New(Now), kind, _ioError, Now), DomainErrorCode.LeaseMismatch);
+        AssertRejected(job.Fail(LeaseId.New(Now), kind, _ioError, Now, Retry, NoJitter), DomainErrorCode.LeaseMismatch);
 
         Assert.Equal(before, Snapshot(job));
     }
@@ -141,7 +141,7 @@ public sealed class JobFailTests : JobTestBase
         var job = NewJob();
         var before = Snapshot(job);
 
-        AssertRejected(job.Fail(LeaseId.New(Now), FailureKind.Fatal, _ioError, Now), DomainErrorCode.LeaseMismatch);
+        AssertRejected(job.Fail(LeaseId.New(Now), FailureKind.Fatal, _ioError, Now, Retry, NoJitter), DomainErrorCode.LeaseMismatch);
 
         Assert.Equal(before, Snapshot(job));
     }
@@ -152,10 +152,10 @@ public sealed class JobFailTests : JobTestBase
         var job = NewJob();
         var leaseId = Lease(job);
         Now += LeaseDuration;
-        AssertApplied(job.ExpireLease(Now));
+        AssertApplied(job.ExpireLease(Now, Retry, NoJitter));
         var before = Snapshot(job);
 
-        AssertRejected(job.Fail(leaseId, FailureKind.Retryable, _ioError, Now), DomainErrorCode.LeaseMismatch);
+        AssertRejected(job.Fail(leaseId, FailureKind.Retryable, _ioError, Now, Retry, NoJitter), DomainErrorCode.LeaseMismatch);
 
         Assert.Equal(before, Snapshot(job));
     }
@@ -167,11 +167,11 @@ public sealed class JobFailTests : JobTestBase
     {
         var job = NewJob();
         var leaseId = Lease(job);
-        AssertApplied(job.Fail(leaseId, kind, _ioError, Now));
+        AssertApplied(job.Fail(leaseId, kind, _ioError, Now, Retry, NoJitter));
         var before = Snapshot(job);
         Now += LeaseDuration * 2;
 
-        AssertReplayed(job.Fail(leaseId, kind, new ExecutionError("Other", "Replayed."), Now));
+        AssertReplayed(job.Fail(leaseId, kind, new ExecutionError("Other", "Replayed."), Now, Retry, NoJitter));
 
         Assert.Equal(before, Snapshot(job));
     }
@@ -181,10 +181,10 @@ public sealed class JobFailTests : JobTestBase
     {
         var job = NewJob();
         var leaseId = Lease(job);
-        AssertApplied(job.Fail(leaseId, FailureKind.Retryable, _ioError, Now));
+        AssertApplied(job.Fail(leaseId, FailureKind.Retryable, _ioError, Now, Retry, NoJitter));
         var before = Snapshot(job);
 
-        AssertRejected(job.Fail(leaseId, FailureKind.Fatal, _ioError, Now), DomainErrorCode.LeaseMismatch);
+        AssertRejected(job.Fail(leaseId, FailureKind.Fatal, _ioError, Now, Retry, NoJitter), DomainErrorCode.LeaseMismatch);
 
         Assert.Equal(before, Snapshot(job));
     }

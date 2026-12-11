@@ -78,6 +78,7 @@ public sealed class CompleteJobTests(ForgeApiDatabaseFactory factory) : IAsyncDi
         // The first attempt failed and the job was leased again: the first lease is obsolete.
         var (workerId, first) = await _harness.LeaseNewJobAsync();
         await Client.FailJobAsync(new FailJobRequest { LeaseId = first.LeaseId, Kind = FailureKind.Retryable, ErrorCode = "Timeout" });
+        _harness.Clock.Advance(WorkerProtocolHarness.FirstRetryDelay);
         var second = await _harness.LeaseAsync(workerId);
         var before = await _harness.LoadJobAsync(second.JobId);
         var version = await _harness.RowVersionAsync(second.JobId);

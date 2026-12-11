@@ -6,16 +6,16 @@ namespace Forge.Domain.Tests.Jobs;
 public sealed class JobExpireAndCancelTests : JobTestBase
 {
     [Fact]
-    public void ExpireLease_queues_the_job_again_while_attempts_remain()
+    public void ExpireLease_queues_the_job_again_after_the_retry_delay_while_attempts_remain()
     {
         var job = NewJob(maxAttempts: 2);
         Lease(job);
         Now += LeaseDuration;
 
-        AssertApplied(job.ExpireLease(Now));
+        AssertApplied(job.ExpireLease(Now, Retry, NoJitter));
 
         Assert.Equal(JobStatus.Queued, job.Status);
-        Assert.Equal(Now, job.AvailableAt);
+        Assert.Equal(Now + TimeSpan.FromSeconds(5), job.AvailableAt);
         Assert.Null(job.CurrentLease);
         Assert.Null(job.FinishedAt);
         Assert.Equal(ExecutionError.LeaseExpired, job.LastError);
@@ -32,7 +32,7 @@ public sealed class JobExpireAndCancelTests : JobTestBase
         Lease(job);
         Now += LeaseDuration;
 
-        AssertApplied(job.ExpireLease(Now));
+        AssertApplied(job.ExpireLease(Now, Retry, NoJitter));
 
         Assert.Equal(JobStatus.Failed, job.Status);
         Assert.Equal(ExecutionError.LeaseExpired, job.LastError);
@@ -47,7 +47,7 @@ public sealed class JobExpireAndCancelTests : JobTestBase
         AssertApplied(job.RequestCancel(Now));
         Now += LeaseDuration;
 
-        AssertApplied(job.ExpireLease(Now));
+        AssertApplied(job.ExpireLease(Now, Retry, NoJitter));
 
         Assert.Equal(JobStatus.Cancelled, job.Status);
         Assert.Equal(AttemptOutcome.LeaseExpired, Assert.Single(job.Attempts).Outcome);
@@ -62,7 +62,7 @@ public sealed class JobExpireAndCancelTests : JobTestBase
         Now += LeaseDuration - TimeSpan.FromTicks(1);
         var before = Snapshot(job);
 
-        AssertRejected(job.ExpireLease(Now), DomainErrorCode.LeaseNotExpired);
+        AssertRejected(job.ExpireLease(Now, Retry, NoJitter), DomainErrorCode.LeaseNotExpired);
 
         Assert.Equal(before, Snapshot(job));
     }
@@ -73,7 +73,7 @@ public sealed class JobExpireAndCancelTests : JobTestBase
         var job = NewJob();
         var before = Snapshot(job);
 
-        AssertRejected(job.ExpireLease(Now), DomainErrorCode.InvalidTransition);
+        AssertRejected(job.ExpireLease(Now, Retry, NoJitter), DomainErrorCode.InvalidTransition);
 
         Assert.Equal(before, Snapshot(job));
     }

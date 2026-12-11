@@ -18,12 +18,16 @@ namespace Forge.Api.Tests.Workers;
 
 /// <summary>
 /// Forge.Api on the shared database, with a <see cref="ManualClock"/> in place of the system clock, so that the tests
-/// of the worker protocol move time forward (lease expiry) without waiting. Each test uses its own job types and worker ids.
+/// of the worker protocol move time forward (lease expiry, retry delay) without waiting. The retry delays have no jitter
+/// (<c>Retry:Jitter</c> = 0): 5 s after attempt 1, 10 s after attempt 2… Each test uses its own job types and worker ids.
 /// </summary>
 internal sealed class WorkerProtocolHarness : IAsyncDisposable
 {
     /// <summary>Lease duration of the default configuration.</summary>
     public static readonly TimeSpan LeaseDuration = TimeSpan.FromSeconds(30);
+
+    /// <summary>Delay before attempt 2, after the failure of attempt 1: the base delay of the default configuration.</summary>
+    public static readonly TimeSpan FirstRetryDelay = TimeSpan.FromSeconds(5);
 
     private readonly WebApplicationFactory<Program> _factory;
     private readonly IsolatedDatabase? _database;
@@ -40,6 +44,7 @@ internal sealed class WorkerProtocolHarness : IAsyncDisposable
         _factory = factory.WithWebHostBuilder(builder =>
         {
             builder.ConfigureTestServices(services => services.AddSingleton<IClock>(Clock));
+            builder.UseSetting("Retry:Jitter", "0");
             if (database is not null)
             {
                 builder.UseSetting("ConnectionStrings:Forge", database.ConnectionString);

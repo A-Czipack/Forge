@@ -10,11 +10,14 @@ public sealed class GetJobTests(ForgeApiDatabaseFactory factory)
 {
     private static readonly string[] _fields =
     [
-        "attemptCount", "attempts", "cancelRequested", "createdAt", "error", "finishedAt", "id", "labels",
+        "attemptCount", "attempts", "availableAt", "cancelRequested", "createdAt", "error", "finishedAt", "id", "labels",
         "maxAttempts", "payload", "result", "startedAt", "status", "timeoutSeconds", "type",
     ];
 
     private static readonly string[] _attemptFields = ["error", "finishedAt", "number", "outcome", "startedAt", "workerId"];
+
+    // Without jitter: 5 s before attempt 2.
+    private static readonly RetryPolicy _retry = new(TimeSpan.FromSeconds(5), TimeSpan.FromMinutes(5), 0);
 
     private readonly JobTestData _data = new(factory);
     private readonly CancellationToken _cancellationToken = TestContext.Current.CancellationToken;
@@ -29,6 +32,7 @@ public sealed class GetJobTests(ForgeApiDatabaseFactory factory)
 
         AssertSubmission(job, body);
         Assert.Equal("Queued", body.GetProperty("status").GetString());
+        Assert.Equal(job.CreatedAt, body.GetProperty("availableAt").GetDateTimeOffset());
         Assert.Equal(0, body.GetProperty("attemptCount").GetInt32());
         Assert.False(body.GetProperty("cancelRequested").GetBoolean());
         AssertNull(body, "startedAt", "finishedAt", "result", "error");
@@ -50,7 +54,7 @@ public sealed class GetJobTests(ForgeApiDatabaseFactory factory)
         Assert.Equal("Running", body.GetProperty("status").GetString());
         Assert.Equal(1, body.GetProperty("attemptCount").GetInt32());
         Assert.Equal(startedAt, body.GetProperty("startedAt").GetDateTimeOffset());
-        AssertNull(body, "finishedAt", "result", "error");
+        AssertNull(body, "availableAt", "finishedAt", "result", "error");
         var attempt = Assert.Single(body.GetProperty("attempts").EnumerateArray());
         AssertAttempt(attempt, 1, "Running", startedAt, finishedAt: null);
         AssertNull(attempt, "error");
@@ -73,7 +77,7 @@ public sealed class GetJobTests(ForgeApiDatabaseFactory factory)
         Assert.Equal(startedAt, body.GetProperty("startedAt").GetDateTimeOffset());
         Assert.Equal(finishedAt, body.GetProperty("finishedAt").GetDateTimeOffset());
         Assert.True(JsonElement.DeepEquals(Json("""{ "output": "artifact://out", "rows": 3 }"""), body.GetProperty("result")));
-        AssertNull(body, "error");
+        AssertNull(body, "availableAt", "error");
         var attempt = Assert.Single(body.GetProperty("attempts").EnumerateArray());
         AssertAttempt(attempt, 1, "Succeeded", startedAt, finishedAt);
         AssertNull(attempt, "error");
@@ -87,9 +91,9 @@ public sealed class GetJobTests(ForgeApiDatabaseFactory factory)
         var second = first.AddSeconds(10);
         var finishedAt = second.AddSeconds(1);
         Apply(job.Lease(WorkerId, first, LeaseDuration));
-        Apply(job.Fail(job.CurrentLease!.Id, FailureKind.Retryable, new ExecutionError("Timeout", "Storage did not answer."), first.AddSeconds(1)));
+        Apply(job.Fail(job.CurrentLease!.Id, FailureKind.Retryable, new ExecutionError("Timeout", "Storage did not answer."), first.AddSeconds(1), _retry, 0.5));
         Apply(job.Lease(WorkerId, second, LeaseDuration));
-        Apply(job.Fail(job.CurrentLease!.Id, FailureKind.Fatal, new ExecutionError("InvalidPayload", "Unknown column 'x'."), finishedAt));
+        Apply(job.Fail(job.CurrentLease!.Id, FailureKind.Fatal, new ExecutionError("InvalidPayload", "Unknown column 'x'."), finishedAt, _retry, 0.5));
         await _data.SaveAsync(job);
 
         var body = await GetOkAsync(job.Id);
@@ -99,7 +103,7 @@ public sealed class GetJobTests(ForgeApiDatabaseFactory factory)
         Assert.Equal(2, body.GetProperty("attemptCount").GetInt32());
         Assert.Equal(first, body.GetProperty("startedAt").GetDateTimeOffset());
         Assert.Equal(finishedAt, body.GetProperty("finishedAt").GetDateTimeOffset());
-        AssertNull(body, "result");
+        AssertNull(body, "availableAt", "result");
         AssertError(body.GetProperty("error"), "InvalidPayload", "Unknown column 'x'.");
         var attempts = body.GetProperty("attempts").EnumerateArray().ToList();
         Assert.Equal(2, attempts.Count);
@@ -110,18 +114,19 @@ public sealed class GetJobTests(ForgeApiDatabaseFactory factory)
     }
 
     [Fact]
-    public async Task A_job_queued_again_after_a_failure_has_no_error_but_its_failed_attempt()
+    public async Task A_job_queued_again_after_a_failure_has_no_error_but_its_failed_attempt_and_its_next_attempt_time()
     {
         var job = NewJob();
         var startedAt = job.CreatedAt.AddSeconds(1);
         Apply(job.Lease(WorkerId, startedAt, LeaseDuration));
-        Apply(job.Fail(job.CurrentLease!.Id, FailureKind.Retryable, new ExecutionError("Timeout", "Storage did not answer."), startedAt.AddSeconds(1)));
+        Apply(job.Fail(job.CurrentLease!.Id, FailureKind.Retryable, new ExecutionError("Timeout", "Storage did not answer."), startedAt.AddSeconds(1), _retry, 0.5));
         await _data.SaveAsync(job);
 
         var body = await GetOkAsync(job.Id);
 
         Assert.Equal("Queued", body.GetProperty("status").GetString());
         Assert.Equal(1, body.GetProperty("attemptCount").GetInt32());
+        Assert.Equal(startedAt.AddSeconds(6), body.GetProperty("availableAt").GetDateTimeOffset());
         Assert.Equal(startedAt, body.GetProperty("startedAt").GetDateTimeOffset());
         AssertNull(body, "finishedAt", "result", "error");
         var attempt = Assert.Single(body.GetProperty("attempts").EnumerateArray());
@@ -142,7 +147,7 @@ public sealed class GetJobTests(ForgeApiDatabaseFactory factory)
         AssertSubmission(job, body);
         Assert.Equal("Cancelled", body.GetProperty("status").GetString());
         Assert.Equal(cancelledAt, body.GetProperty("finishedAt").GetDateTimeOffset());
-        AssertNull(body, "startedAt", "result", "error");
+        AssertNull(body, "availableAt", "startedAt", "result", "error");
         Assert.Empty(body.GetProperty("attempts").EnumerateArray());
     }
 
@@ -168,7 +173,7 @@ public sealed class GetJobTests(ForgeApiDatabaseFactory factory)
         var finishedAt = startedAt.AddSeconds(2);
         Apply(job.Lease(WorkerId, startedAt, LeaseDuration));
         Apply(job.RequestCancel(startedAt.AddSeconds(1)));
-        Apply(job.Fail(job.CurrentLease!.Id, FailureKind.Cancelled, new ExecutionError("Cancelled", "Stopped on request."), finishedAt));
+        Apply(job.Fail(job.CurrentLease!.Id, FailureKind.Cancelled, new ExecutionError("Cancelled", "Stopped on request."), finishedAt, _retry, 0.5));
         await _data.SaveAsync(job);
 
         var body = await GetOkAsync(job.Id);

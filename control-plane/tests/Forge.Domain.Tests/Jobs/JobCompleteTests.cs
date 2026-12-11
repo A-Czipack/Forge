@@ -77,7 +77,7 @@ public sealed class JobCompleteTests : JobTestBase
         var job = NewJob();
         var expired = Lease(job);
         Now += LeaseDuration;
-        AssertApplied(job.ExpireLease(Now));
+        AssertApplied(job.ExpireLease(Now, Retry, NoJitter));
         var before = Snapshot(job);
 
         AssertRejected(job.Complete(expired, Json("{}"), Now), DomainErrorCode.LeaseMismatch);
@@ -91,7 +91,7 @@ public sealed class JobCompleteTests : JobTestBase
         var job = NewJob();
         var stale = Lease(job);
         Now += LeaseDuration;
-        AssertApplied(job.ExpireLease(Now));
+        AssertApplied(job.ExpireLease(Now, Retry, NoJitter));
         var current = Lease(job, "worker-2");
 
         AssertRejected(job.Complete(stale, Json("{}"), Now), DomainErrorCode.LeaseMismatch);

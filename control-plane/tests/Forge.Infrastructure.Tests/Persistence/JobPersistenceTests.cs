@@ -38,7 +38,14 @@ public sealed class JobPersistenceTests(PostgresDatabase database)
         Advance();
         job = await UpdateAsync(job.Id, loaded => loaded.ExtendLease(firstLease, _now, _leaseDuration));
         Advance();
-        job = await UpdateAsync(job.Id, loaded => loaded.Fail(firstLease, FailureKind.Retryable, new ExecutionError("Io", "Disk full."), _now));
+        job = await UpdateAsync(job.Id, loaded => loaded.Fail(
+            firstLease,
+            FailureKind.Retryable,
+            new ExecutionError("Io", "Disk full."),
+            _now,
+            new RetryPolicy(TimeSpan.FromSeconds(5), TimeSpan.FromMinutes(5), 0.2),
+            draw: 0.37));
+        Assert.Equal(_now + TimeSpan.FromMilliseconds(4_740), job.AvailableAt);
         Advance();
         job = await UpdateAsync(job.Id, loaded => loaded.Lease(PostgresDatabase.WorkerIds[1], _now, _leaseDuration));
         var secondLease = job.CurrentLease!.Id;

@@ -86,7 +86,10 @@ public sealed class Job
 
     public DateTimeOffset CreatedAt { get; }
 
-    /// <summary>Time from which a queued job may be leased: its submission, then each time it is queued again.</summary>
+    /// <summary>
+    /// Time from which a queued job may be leased: its submission, then, each time it is queued again, the end of the failed
+    /// attempt plus the delay of the <see cref="RetryPolicy"/>. Left unchanged by the other transitions.
+    /// </summary>
     public DateTimeOffset AvailableAt { get; private set; }
 
     /// <summary>Start of the first attempt.</summary>
@@ -198,14 +201,17 @@ public sealed class Job
     /// <list type="bullet">
     /// <item><see cref="FailureKind.Fatal"/> → Failed;</item>
     /// <item><see cref="FailureKind.Retryable"/> → Cancelled if a cancellation was requested,
-    /// otherwise Queued while attempts remain, Failed once they are exhausted;</item>
+    /// otherwise Queued while attempts remain (available after the delay of <paramref name="retryPolicy"/>),
+    /// Failed once they are exhausted;</item>
     /// <item><see cref="FailureKind.Cancelled"/> → Cancelled, only if a cancellation was requested.</item>
     /// </list>
-    /// Replaying it with the same lease and kind once applied is accepted without effect.
+    /// Replaying it with the same lease and kind once applied is accepted without effect. <c>draw</c> is a uniform random
+    /// draw in [0, 1] for the jitter of the delay (<see cref="RetryPolicy.DelayAfter"/>).
     /// </summary>
-    public TransitionResult Fail(LeaseId leaseId, FailureKind kind, ExecutionError error, DateTimeOffset now)
+    public TransitionResult Fail(LeaseId leaseId, FailureKind kind, ExecutionError error, DateTimeOffset now, RetryPolicy retryPolicy, double draw)
     {
         ArgumentNullException.ThrowIfNull(error);
+        ArgumentNullException.ThrowIfNull(retryPolicy);
         Time.EnsureUtc(now, nameof(now));
         var outcome = kind switch
         {
@@ -232,6 +238,7 @@ public sealed class Job
                 $"Job {Id} cannot be cancelled by its worker: no cancellation was requested.");
         }
 
+        var retryDelay = retryPolicy.DelayAfter(AttemptCount, draw);
         FinishAttempt(outcome, error, now);
         var next = kind switch
         {
@@ -240,16 +247,19 @@ public sealed class Job
             _ when CancelRequested => JobStatus.Cancelled,
             _ => AttemptsRemain ? JobStatus.Queued : JobStatus.Failed,
         };
-        MoveAfterAttempt(next, now);
+        MoveAfterAttempt(next, now, retryDelay);
         return TransitionResult.Applied;
     }
 
     /// <summary>
     /// Ends a running attempt whose lease has expired (outcome <see cref="AttemptOutcome.LeaseExpired"/>):
-    /// Cancelled if a cancellation was requested, otherwise Queued while attempts remain, Failed once they are exhausted.
+    /// Cancelled if a cancellation was requested, otherwise Queued while attempts remain (available after the delay of
+    /// <paramref name="retryPolicy"/>), Failed once they are exhausted. <c>draw</c> is a uniform random draw in [0, 1] for the
+    /// jitter of the delay (<see cref="RetryPolicy.DelayAfter"/>).
     /// </summary>
-    public TransitionResult ExpireLease(DateTimeOffset now)
+    public TransitionResult ExpireLease(DateTimeOffset now, RetryPolicy retryPolicy, double draw)
     {
+        ArgumentNullException.ThrowIfNull(retryPolicy);
         Time.EnsureUtc(now, nameof(now));
 
         if (Status != JobStatus.Running || CurrentLease is not { } lease)
@@ -264,11 +274,12 @@ public sealed class Job
                 $"The lease {lease.Id} of job {Id} expires at {lease.ExpiresAt:O}.");
         }
 
+        var retryDelay = retryPolicy.DelayAfter(AttemptCount, draw);
         FinishAttempt(AttemptOutcome.LeaseExpired, ExecutionError.LeaseExpired, now);
         var next = CancelRequested ? JobStatus.Cancelled
             : AttemptsRemain ? JobStatus.Queued
             : JobStatus.Failed;
-        MoveAfterAttempt(next, now);
+        MoveAfterAttempt(next, now, retryDelay);
         return TransitionResult.Applied;
     }
 
@@ -320,13 +331,14 @@ public sealed class Job
         }
     }
 
-    private void MoveAfterAttempt(JobStatus next, DateTimeOffset now)
+    /// <summary>Queues the job again, available after <paramref name="retryDelay"/>, or ends it without delay.</summary>
+    private void MoveAfterAttempt(JobStatus next, DateTimeOffset now, TimeSpan retryDelay)
     {
         if (next == JobStatus.Queued)
         {
             ClearLease();
             Status = JobStatus.Queued;
-            AvailableAt = now;
+            AvailableAt = now + retryDelay;
         }
         else
         {

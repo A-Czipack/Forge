@@ -99,7 +99,7 @@ public sealed class JobSubmitAndLeaseTests : JobTestBase
         var job = NewJob();
         var firstStart = Now;
         var first = Lease(job);
-        AssertApplied(job.Fail(first, FailureKind.Retryable, new ExecutionError("Io", "Disk full."), Now));
+        AssertApplied(job.Fail(first, FailureKind.Retryable, new ExecutionError("Io", "Disk full."), Now, Retry, NoJitter));
         Now += TimeSpan.FromSeconds(5);
 
         var second = Lease(job, "worker-2");

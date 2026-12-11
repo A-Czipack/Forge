@@ -42,7 +42,7 @@ if (artifactLimits.MaxSizeBytes <= 0)
     throw new InvalidOperationException("Artifacts:MaxSizeBytes must be positive.");
 }
 
-var (workerSettings, leaseReaperSettings) = TimingSettings.Read(builder.Configuration);
+var (workerSettings, leaseReaperSettings, retrySettings) = TimingSettings.Read(builder.Configuration);
 
 // The migrations need no job type catalogue.
 if (!migrateOnly)
@@ -61,7 +61,9 @@ if (!string.IsNullOrWhiteSpace(artifactsRoot))
 builder.Services.AddSingleton(artifactLimits);
 builder.Services.AddSingleton(workerSettings);
 builder.Services.AddSingleton(leaseReaperSettings);
+builder.Services.AddSingleton(retrySettings.ToPolicy());
 builder.Services.AddSingleton<IClock, SystemClock>();
+builder.Services.AddSingleton<IRandom, SystemRandom>();
 builder.Services.AddScoped<SubmitJob>();
 builder.Services.AddScoped<GetJob>();
 builder.Services.AddScoped<ListJobs>();

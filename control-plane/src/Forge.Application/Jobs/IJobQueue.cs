@@ -26,11 +26,17 @@ public interface IJobQueue
 
     /// <summary>
     /// Ends up to <paramref name="batchSize"/> running attempts whose lease is expired at <paramref name="now"/>, the
-    /// longest expired first, through the domain (<see cref="Job.ExpireLease"/>), all committed in one transaction (F016).
+    /// longest expired first, through the domain (<see cref="Job.ExpireLease"/>, with <paramref name="retryPolicy"/> and a draw
+    /// of <paramref name="random"/> per job), all committed in one transaction (F016).
     /// Jobs being changed by a concurrent call are skipped, so that a lease is expired once. Returns the expired leases,
     /// in that order; none when no lease is expired.
     /// </summary>
-    Task<IReadOnlyList<ExpiredLease>> ExpireLeasesAsync(DateTimeOffset now, int batchSize, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<ExpiredLease>> ExpireLeasesAsync(
+        DateTimeOffset now,
+        int batchSize,
+        RetryPolicy retryPolicy,
+        IRandom random,
+        CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Starts watching the jobs queued with one of <paramref name="jobTypes"/>. Start it before looking for

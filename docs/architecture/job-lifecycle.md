@@ -35,7 +35,14 @@ Règles :
 ## 2. Tentatives et retries
 
 - `max_attempts` (défaut 3) est fixé à la soumission, borné par la configuration du `JobType`.
-- Backoff exponentiel avec gigue : `delay = min(base * 2^(attempt-1), max) ± 20 %` (base 5 s, max 5 min).
+- Backoff exponentiel avec gigue (F017) : toute remise en file après l'échec de la tentative `n` (`FailJob RETRYABLE`, bail expiré, timeout en F020) fixe `available_at` = instant de l'échec + `delay`, avec
+
+  `delay = min(base × 2^(n−1), max) × (1 + u)`, `u` tiré uniformément dans [−gigue, +gigue].
+
+  Valeurs par défaut (section `Retry`, communes à tous les types) : `base` 5 s, `max` 5 min, gigue 20 %, soit ~5 s, ~10 s, ~20 s… La gigue s'applique **après** le plafond : une fois celui-ci atteint, le délai est entre 4 et 6 min, ce qui désynchronise les jobs d'une même panne. L'exposant est borné avant le calcul (pas de débordement, quel que soit `n`) ; le délai est arrondi à la milliseconde.
+- La politique est portée par le domaine (`RetryPolicy`), qui reçoit le tirage aléatoire de l'appelant (port `IRandom`) : le domaine reste déterministe.
+- Un job en attente de backoff est `Queued` : il n'est pas attribué avant `available_at`, puis au plus 1 s après (re-scan de `LeaseJobs`) ; il s'annule comme tout job `Queued`. `GET /jobs/{id}` expose cet instant (`availableAt`).
+- Pas de délai quand le job ne repart pas : `FATAL`, tentatives épuisées, annulation.
 - Un échec peut être marqué **non réessayable** par le worker (ex. payload invalide) : passage direct en `Failed`.
 - Un bail expiré compte comme une tentative échouée (cause `LeaseExpired`).
 
@@ -84,12 +91,12 @@ sequenceDiagram
     W->>CP: LeaseJobs → bail L1 (expire T+30s)
     Note over W: crash
     R->>R: passage toutes les 5 s : L1 échu (now >= lease_expires_at)
-    R->>CP: tentative 1 = LeaseExpired ; job → Queued (available_at = now)
-    W2->>CP: LeaseJobs (re-scan ≤ 1 s) → bail L2, tentative 2
+    R->>CP: tentative 1 = LeaseExpired ; job → Queued (available_at = now + backoff ≈ 5 s)
+    W2->>CP: LeaseJobs (re-scan ≤ 1 s après available_at) → bail L2, tentative 2
     Note over W: si W revient : CompleteJob(L1) / FailJob(L1) → FAILED_PRECONDITION, Heartbeat → L1 dans lost (fencing)
 ```
 
-Depuis F016, le `LeaseReaper` ([control-plane.md §6](control-plane.md#6-tâches-de-fond)) conclut la tentative dont le bail est échu par l'issue `LeaseExpired` (erreur `LeaseExpired`, qui devient la dernière erreur du job), puis le job passe `Cancelled` si une annulation a été demandée, sinon `Queued` s'il reste des tentatives (remise en file immédiate ; backoff en F017), sinon `Failed`. Un job est repris au plus `lease_duration` + 5 s + 1 s après le dernier heartbeat de son worker. Le `WorkerLivenessTracker` passe en parallèle le worker silencieux `Offline` après 30 s sans heartbeat ; c'est informationnel, les baux font foi.
+Depuis F016, le `LeaseReaper` ([control-plane.md §6](control-plane.md#6-tâches-de-fond)) conclut la tentative dont le bail est échu par l'issue `LeaseExpired` (erreur `LeaseExpired`, qui devient la dernière erreur du job), puis le job passe `Cancelled` si une annulation a été demandée, sinon `Queued` s'il reste des tentatives (disponible après le backoff de la tentative expirée, §2), sinon `Failed`. Un job est repris au plus `lease_duration` + 5 s + backoff + 1 s après le dernier heartbeat de son worker (~42 s avec les valeurs par défaut, après la tentative 1). Le `WorkerLivenessTracker` passe en parallèle le worker silencieux `Offline` après 30 s sans heartbeat ; c'est informationnel, les baux font foi.
 
 ## 5. Annulation
 
