@@ -65,6 +65,8 @@ Décision utilisateur du 2026-12-09 (Q3) : la notification par webhook est néce
 | F029 | Rétention et purge des jobs (30 j) et artefacts (7 j), y compris les fichiers temporaires d'artefacts laissés par un plantage du Control Plane | Proposée |
 | F030 | Stockage d'artefacts S3 compatible | Proposée |
 
+Question ouverte pour F026 (2026-12-11, issue de [F015](F015-test-bout-en-bout-mvp.md#questions--décisions)) : en production, un worker n'approuve qu'un seul certificat, celui de `FORGE_CONTROL_PLANE_CA_CERT`. Le SDK approuve aujourd'hui les racines du système en plus de ce certificat, comme le prévoit l'[ADR-0013](../adr/0013-tls-sur-tous-les-endpoints-control-plane.md) ; seule l'image sans `ca-certificates` du worker CSV garantit la règle. Imposer le certificat unique dans le SDK (variable obligatoire ou non) demande un ADR qui remplace l'ADR-0013.
+
 ## Lot 4 — Post-MVP : nouveaux workers
 
 | ID | Feature | Statut |
