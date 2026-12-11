@@ -15,9 +15,14 @@ pub const WORKER_CONCURRENCY_VAR: &str = "FORGE_WORKER_CONCURRENCY";
 /// Time a handler has to return once its job is cancelled, before the SDK abandons it;
 /// defaults to 10 s.
 pub const CANCEL_GRACE_VAR: &str = "FORGE_CANCEL_GRACE";
+/// Time the worker has, once asked to stop, to finish its jobs in progress before it gives them
+/// back; defaults to 30 s, `0s` gives them back at once.
+pub const SHUTDOWN_GRACE_VAR: &str = "FORGE_SHUTDOWN_GRACE";
 
 /// Default of [`CANCEL_GRACE_VAR`].
 const DEFAULT_CANCEL_GRACE: Duration = Duration::from_secs(10);
+/// Default of [`SHUTDOWN_GRACE_VAR`].
+const DEFAULT_SHUTDOWN_GRACE: Duration = Duration::from_secs(30);
 
 /// Longest worker identifier accepted by the Control Plane.
 const MAX_WORKER_ID_LENGTH: usize = 128;
@@ -30,6 +35,7 @@ pub struct WorkerConfig {
     worker_id: String,
     concurrency: NonZeroU32,
     cancel_grace: Duration,
+    shutdown_grace: Duration,
 }
 
 impl WorkerConfig {
@@ -42,6 +48,7 @@ impl WorkerConfig {
             worker_id: default_worker_id(),
             concurrency: default_concurrency(),
             cancel_grace: DEFAULT_CANCEL_GRACE,
+            shutdown_grace: DEFAULT_SHUTDOWN_GRACE,
         })
     }
 
@@ -82,13 +89,10 @@ impl WorkerConfig {
             config = config.with_concurrency(concurrency);
         }
         if let Some(grace) = read(CANCEL_GRACE_VAR) {
-            let grace = parse_duration(&grace).ok_or_else(|| ConfigError::Invalid {
-                variable: CANCEL_GRACE_VAR,
-                reason: format!(
-                    "'{grace}' is not a duration: a whole number followed by ms, s, m or h, such as 10s"
-                ),
-            })?;
-            config = config.with_cancel_grace(grace);
+            config = config.with_cancel_grace(read_duration(CANCEL_GRACE_VAR, &grace)?);
+        }
+        if let Some(grace) = read(SHUTDOWN_GRACE_VAR) {
+            config = config.with_shutdown_grace(read_duration(SHUTDOWN_GRACE_VAR, &grace)?);
         }
         Ok(config)
     }
@@ -131,6 +135,14 @@ impl WorkerConfig {
         self
     }
 
+    /// Sets the time the worker has, once asked to stop, to finish its jobs in progress before it
+    /// gives them back to the Control Plane; `0` gives them back at once.
+    #[must_use]
+    pub fn with_shutdown_grace(mut self, grace: Duration) -> Self {
+        self.shutdown_grace = grace;
+        self
+    }
+
     /// URL of the Control Plane, without trailing `/`.
     pub fn control_plane_url(&self) -> &str {
         &self.control_plane_url
@@ -155,6 +167,12 @@ impl WorkerConfig {
     /// reports the attempt cancelled.
     pub fn cancel_grace(&self) -> Duration {
         self.cancel_grace
+    }
+
+    /// Time the worker has, once asked to stop, to finish its jobs in progress: beyond, it gives
+    /// them back to the Control Plane (`worker_shutdown`) and stops.
+    pub fn shutdown_grace(&self) -> Duration {
+        self.shutdown_grace
     }
 }
 
@@ -212,6 +230,16 @@ fn parse_url(url: String) -> Result<String, ConfigError> {
         return Err(invalid("must not have a path or a query"));
     }
     Ok(url.trim_end_matches('/').to_owned())
+}
+
+/// The duration of `variable`, or why it is not one.
+fn read_duration(variable: &'static str, text: &str) -> Result<Duration, ConfigError> {
+    parse_duration(text).ok_or_else(|| ConfigError::Invalid {
+        variable,
+        reason: format!(
+            "'{text}' is not a duration: a whole number followed by ms, s, m or h, such as 10s"
+        ),
+    })
 }
 
 /// A duration written as a whole number followed by its unit: `ms`, `s`, `m` or `h` (`10s`,
@@ -278,6 +306,7 @@ mod tests {
             (WORKER_ID_VAR, "csv-1"),
             (WORKER_CONCURRENCY_VAR, "4"),
             (CANCEL_GRACE_VAR, "2500ms"),
+            (SHUTDOWN_GRACE_VAR, "1m"),
         ]))
         .unwrap();
 
@@ -285,6 +314,7 @@ mod tests {
         assert_eq!(config.worker_id(), "csv-1");
         assert_eq!(config.concurrency().get(), 4);
         assert_eq!(config.cancel_grace(), Duration::from_millis(2500));
+        assert_eq!(config.shutdown_grace(), Duration::from_secs(60));
         assert_eq!(config.ca_certificate_pem(), None);
     }
 
@@ -304,6 +334,7 @@ mod tests {
         assert!(config.worker_id().chars().all(|c| matches!(c, '!'..='~')));
         assert!(config.concurrency().get() >= 1);
         assert_eq!(config.cancel_grace(), Duration::from_secs(10));
+        assert_eq!(config.shutdown_grace(), Duration::from_secs(30));
     }
 
     #[test]
@@ -314,11 +345,13 @@ mod tests {
             (WORKER_CONCURRENCY_VAR, ""),
             (CONTROL_PLANE_CA_CERT_VAR, ""),
             (CANCEL_GRACE_VAR, ""),
+            (SHUTDOWN_GRACE_VAR, ""),
         ]))
         .unwrap();
 
         assert!(!config.worker_id().is_empty());
         assert_eq!(config.cancel_grace(), DEFAULT_CANCEL_GRACE);
+        assert_eq!(config.shutdown_grace(), DEFAULT_SHUTDOWN_GRACE);
         assert_eq!(config.ca_certificate_pem(), None);
     }
 
@@ -407,7 +440,7 @@ mod tests {
     }
 
     #[test]
-    fn reads_the_cancel_grace_in_milliseconds_seconds_minutes_or_hours() {
+    fn reads_the_graces_in_milliseconds_seconds_minutes_or_hours() {
         for (text, expected) in [
             ("0s", Duration::ZERO),
             ("750ms", Duration::from_millis(750)),
@@ -418,30 +451,28 @@ mod tests {
             let config = WorkerConfig::from_lookup(lookup(&[
                 (CONTROL_PLANE_URL_VAR, "https://localhost:7080"),
                 (CANCEL_GRACE_VAR, text),
+                (SHUTDOWN_GRACE_VAR, text),
             ]))
             .unwrap();
             assert_eq!(config.cancel_grace(), expected, "{text}");
+            assert_eq!(config.shutdown_grace(), expected, "{text}");
         }
     }
 
     #[test]
-    fn refuses_a_cancel_grace_that_is_not_a_duration() {
-        for text in ["10", "s", "-1s", "1.5s", "10 s", "10sec", "ten"] {
-            let error = WorkerConfig::from_lookup(lookup(&[
-                (CONTROL_PLANE_URL_VAR, "https://localhost:7080"),
-                (CANCEL_GRACE_VAR, text),
-            ]))
-            .unwrap_err();
-            assert!(
-                matches!(
-                    error,
-                    ConfigError::Invalid {
-                        variable: CANCEL_GRACE_VAR,
-                        ..
-                    }
-                ),
-                "{text}"
-            );
+    fn refuses_a_grace_that_is_not_a_duration() {
+        for variable in [CANCEL_GRACE_VAR, SHUTDOWN_GRACE_VAR] {
+            for text in ["10", "s", "-1s", "1.5s", "10 s", "10sec", "ten"] {
+                let error = WorkerConfig::from_lookup(lookup(&[
+                    (CONTROL_PLANE_URL_VAR, "https://localhost:7080"),
+                    (variable, text),
+                ]))
+                .unwrap_err();
+                assert!(
+                    matches!(error, ConfigError::Invalid { variable: v, .. } if v == variable),
+                    "{variable}={text}"
+                );
+            }
         }
     }
 

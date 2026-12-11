@@ -29,6 +29,8 @@ public sealed record LeaseJobsInvalid(IReadOnlyDictionary<string, string[]> Erro
 /// and as its maximum concurrency allows. When none is available, waits for one (long poll) until the wait timeout,
 /// capped at <see cref="MaxWaitTimeout"/>: woken when a job of its types is queued, and looking again every
 /// <see cref="RescanInterval"/> in case a notification was lost. Cancelling the call ends the wait at once.
+/// A <see cref="WorkerStatus.Draining"/> worker is leased nothing (F022): it is answered at once without job, and a wait
+/// ends without job at the latest at the next look once the worker drains, whichever instance recorded the drain.
 /// </summary>
 public sealed class LeaseJobs(IForgeDbContext db, IJobQueue queue, WorkerSettings settings)
 {
@@ -69,6 +71,11 @@ public sealed class LeaseJobs(IForgeDbContext db, IJobQueue queue, WorkerSetting
             return new LeaseWorkerNotFound(workerId);
         }
 
+        if (worker.Status == WorkerStatus.Draining)
+        {
+            return new JobsLeased([]);
+        }
+
         // The worker cannot run more jobs at once than its declared concurrency: ask for no more.
         var maxJobs = (int)Math.Min(command.MaxJobs, worker.MaxConcurrency);
         var wait = EffectiveWaitTimeout(command.WaitTimeout);
@@ -90,8 +97,23 @@ public sealed class LeaseJobs(IForgeDbContext db, IJobQueue queue, WorkerSetting
             }
 
             await watch.WaitAsync(remaining < RescanInterval ? remaining : RescanInterval, cancellationToken);
+
+            // The worker may have drained or deregistered meanwhile, through any instance: look again before leasing.
+            switch (await StatusAsync(workerId, cancellationToken))
+            {
+                case null or WorkerStatus.Offline:
+                    return new LeaseWorkerNotFound(workerId);
+                case WorkerStatus.Draining:
+                    return new JobsLeased([]);
+            }
         }
     }
+
+    private Task<WorkerStatus?> StatusAsync(string workerId, CancellationToken cancellationToken) =>
+        db.Workers.AsNoTracking()
+            .Where(w => w.Id == workerId)
+            .Select(w => (WorkerStatus?)w.Status)
+            .SingleOrDefaultAsync(cancellationToken);
 
     private Task<IReadOnlyList<Job>> LeaseAsync(Worker worker, int maxJobs, CancellationToken cancellationToken) =>
         queue.LeaseAsync(worker.Id, worker.JobTypes, maxJobs, settings.LeaseDuration, cancellationToken);

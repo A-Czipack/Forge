@@ -23,8 +23,9 @@ use axum::routing::{get, post};
 use forge_proto::forge::v1::worker_service_server::{WorkerService, WorkerServiceServer};
 use forge_proto::forge::v1::{
     CompleteJobRequest, CompleteJobResponse, DeregisterWorkerRequest, DeregisterWorkerResponse,
-    FailJobRequest, FailJobResponse, FailureKind, HeartbeatRequest, HeartbeatResponse,
-    LeaseJobsRequest, LeaseJobsResponse, LeasedJob, RegisterWorkerRequest, RegisterWorkerResponse,
+    DrainWorkerRequest, DrainWorkerResponse, FailJobRequest, FailJobResponse, FailureKind,
+    HeartbeatRequest, HeartbeatResponse, LeaseJobsRequest, LeaseJobsResponse, LeasedJob,
+    RegisterWorkerRequest, RegisterWorkerResponse,
 };
 use forge_worker_sdk::{
     JobContext, JobError, JobHandler, WorkerBuilder, WorkerConfig, WorkerError,
@@ -53,6 +54,7 @@ pub enum Rpc {
     CompleteJob,
     FailJob,
     DeregisterWorker,
+    DrainWorker,
 }
 
 /// Outcome of an attempt, as received by the fake.
@@ -105,6 +107,10 @@ pub struct State {
     /// Heartbeats accepted, as received (with the progress of each lease).
     pub heartbeat_requests: Vec<HeartbeatRequest>,
     pub deregistrations: Vec<String>,
+    /// Workers draining (F022): leased nothing until they register again.
+    pub draining: HashSet<String>,
+    /// Drains accepted, by worker id, in order.
+    pub drains: Vec<String>,
     pub leases: HashMap<String, Lease>,
     pub calls: HashMap<Rpc, usize>,
     pub artifacts: HashMap<String, StoredArtifact>,
@@ -248,7 +254,12 @@ impl FakeControlPlane {
 
     /// A worker configuration for this Control Plane, with fast retries.
     pub fn worker(&self, worker_id: &str, concurrency: u32) -> WorkerBuilder {
-        WorkerBuilder::new(self.config(worker_id, concurrency))
+        Self::builder(self.config(worker_id, concurrency))
+    }
+
+    /// A worker of this configuration, with fast retries.
+    pub fn builder(config: WorkerConfig) -> WorkerBuilder {
+        WorkerBuilder::new(config)
             .version("test")
             .retry_backoff(Duration::from_millis(50), Duration::from_millis(200))
     }
@@ -454,6 +465,7 @@ impl WorkerService for FakeService {
                 return Err(status);
             }
             state.known_workers.insert(request.worker_id.clone());
+            state.draining.remove(&request.worker_id);
             state.registrations.push(request);
             Ok(())
         })?;
@@ -491,6 +503,10 @@ impl WorkerService for FakeService {
             let changed = self.shared.changed.notified();
             tokio::pin!(changed);
             changed.as_mut().enable();
+            // A draining worker is leased nothing, and its pending long poll ends at once.
+            if self.shared.state().draining.contains(&request.worker_id) {
+                return Ok(Response::new(LeaseJobsResponse { jobs: Vec::new() }));
+            }
             let jobs = self.take_jobs(&request);
             if !jobs.is_empty() || Instant::now() >= deadline {
                 return Ok(Response::new(LeaseJobsResponse { jobs }));
@@ -590,8 +606,27 @@ impl WorkerService for FakeService {
                 return Err(status);
             }
             state.known_workers.remove(&request.worker_id);
+            state.draining.remove(&request.worker_id);
             state.deregistrations.push(request.worker_id);
             Ok(Response::new(DeregisterWorkerResponse {}))
+        })
+    }
+
+    async fn drain_worker(
+        &self,
+        request: Request<DrainWorkerRequest>,
+    ) -> Result<Response<DrainWorkerResponse>, Status> {
+        let request = request.into_inner();
+        self.shared.update(|state| {
+            if let Some(status) = state.scripted_failure(Rpc::DrainWorker) {
+                return Err(status);
+            }
+            if !state.known_workers.contains(&request.worker_id) {
+                return Err(Status::not_found("unknown worker"));
+            }
+            state.draining.insert(request.worker_id.clone());
+            state.drains.push(request.worker_id);
+            Ok(Response::new(DrainWorkerResponse {}))
         })
     }
 }
@@ -735,29 +770,52 @@ async fn download(
     }
 }
 
-/// A worker running in the background until [`stop`](Self::stop).
+/// A worker running in the background until [`stop`](Self::stop), as a process receiving
+/// signals: a first shutdown request drains it, a second one forces its stop.
 pub struct RunningWorker {
     shutdown: Option<oneshot::Sender<()>>,
+    force: Option<oneshot::Sender<()>>,
     run: JoinHandle<Result<(), WorkerError>>,
 }
 
 impl RunningWorker {
     pub fn start(builder: WorkerBuilder) -> Self {
         let (shutdown, requested) = oneshot::channel::<()>();
-        let run = tokio::spawn(builder.run_until(async move {
-            let _ = requested.await;
-        }));
+        let (force, forced) = oneshot::channel::<()>();
+        let run = tokio::spawn(builder.run_until_forced(
+            async move {
+                let _ = requested.await;
+            },
+            async move {
+                if forced.await.is_err() {
+                    std::future::pending::<()>().await;
+                }
+            },
+        ));
         Self {
             shutdown: Some(shutdown),
+            force: Some(force),
             run,
+        }
+    }
+
+    /// Requests the shutdown (first signal): the worker drains.
+    pub fn request_shutdown(&mut self) {
+        if let Some(shutdown) = self.shutdown.take() {
+            let _ = shutdown.send(());
+        }
+    }
+
+    /// Forces the stop (second signal): the worker gives its jobs back at once.
+    pub fn force(&mut self) {
+        if let Some(force) = self.force.take() {
+            let _ = force.send(());
         }
     }
 
     /// Requests the shutdown and waits for the worker to stop.
     pub async fn stop(mut self) -> Result<(), WorkerError> {
-        if let Some(shutdown) = self.shutdown.take() {
-            let _ = shutdown.send(());
-        }
+        self.request_shutdown();
         tokio::time::timeout(WAIT, &mut self.run)
             .await
             .expect("the worker did not stop in time")

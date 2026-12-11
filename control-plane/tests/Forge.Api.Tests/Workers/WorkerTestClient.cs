@@ -18,6 +18,9 @@ internal sealed class WorkerTestClient : IDisposable
     private static readonly Method<DeregisterWorkerRequest, DeregisterWorkerResponse> _deregisterWorker =
         Unary("DeregisterWorker", DeregisterWorkerRequest.Parser, DeregisterWorkerResponse.Parser);
 
+    private static readonly Method<DrainWorkerRequest, DrainWorkerResponse> _drainWorker =
+        Unary("DrainWorker", DrainWorkerRequest.Parser, DrainWorkerResponse.Parser);
+
     private static readonly Method<LeaseJobsRequest, LeaseJobsResponse> _leaseJobs =
         Unary("LeaseJobs", LeaseJobsRequest.Parser, LeaseJobsResponse.Parser);
 
@@ -54,6 +57,9 @@ internal sealed class WorkerTestClient : IDisposable
 
     public Task<DeregisterWorkerResponse> DeregisterWorkerAsync(string workerId) =>
         CallAsync(_deregisterWorker, new DeregisterWorkerRequest { WorkerId = workerId });
+
+    public Task<DrainWorkerResponse> DrainWorkerAsync(string workerId) =>
+        CallAsync(_drainWorker, new DrainWorkerRequest { WorkerId = workerId });
 
     /// <summary>Calls <c>LeaseJobs</c>; with a <paramref name="deadline"/> (UTC), the call is cancelled by the client once it passes.</summary>
     public Task<LeaseJobsResponse> LeaseJobsAsync(LeaseJobsRequest request, DateTime? deadline = null) => CallAsync(_leaseJobs, request, deadline);

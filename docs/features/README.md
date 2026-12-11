@@ -50,7 +50,7 @@ Lot validé par l'utilisateur le 2026-12-11 : toutes les propositions des *Quest
 | [F019](F019-annulation-job.md) | Annulation de job (file et en cours) | Terminée | F012, F016 |
 | [F020](F020-timeout-execution.md) | Timeout d'exécution par type et par job | Terminée | F016, F017 |
 | [F021](F021-progression-job.md) | Progression d'un job (pourcentage, message) | Terminée | F011, F012 |
-| [F022](F022-arret-gracieux-drain-workers.md) | Arrêt gracieux et drain des workers | Validée | F012, F016, F017 |
+| [F022](F022-arret-gracieux-drain-workers.md) | Arrêt gracieux et drain des workers | Terminée | F012, F016, F017 |
 
 ## Lot 3 — Sécurité et exploitation
 

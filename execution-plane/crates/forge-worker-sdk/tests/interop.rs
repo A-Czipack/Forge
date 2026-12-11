@@ -1,6 +1,7 @@
 //! The SDK against a running `Forge.Api` (F012): artifacts, a job executed from submission to
 //! result, a fatal failure, and deregistration; a job abandoned by a stopped worker completed by
-//! another once its lease expires (F016).
+//! another once its lease expires (F016); a job given back by a draining worker at the end of its
+//! shutdown grace, completed by another (F022).
 //!
 //! Ignored by default. To run it, start PostgreSQL and `Forge.Api`, then:
 //! `FORGE_CONTROL_PLANE_URL=https://localhost:7080 FORGE_CONTROL_PLANE_CA_CERT=<dev cert PEM>
@@ -205,6 +206,93 @@ async fn a_job_abandoned_by_a_stopped_worker_is_completed_by_another_once_its_le
     Ok(())
 }
 
+/// Holds its job until its token is cancelled.
+struct Hold {
+    job_type: &'static str,
+}
+
+#[async_trait]
+impl JobHandler for Hold {
+    fn job_type(&self) -> &'static str {
+        self.job_type
+    }
+
+    async fn handle(&self, ctx: JobContext, _: Value) -> Result<Value, JobError> {
+        ctx.cancellation().cancelled().await;
+        Err(JobError::retryable("cancelled", anyhow!("token cancelled")))
+    }
+}
+
+/// A worker asked to stop drains: `Draining` while its job runs, it gives the job back at the end
+/// of its shutdown grace (`worker_shutdown`), then is `Offline`; another worker completes the job
+/// as attempt 2, once the backoff of attempt 1 (~5 s) has elapsed.
+#[tokio::test]
+#[ignore = "needs a running Forge.Api and FORGE_CONTROL_PLANE_URL; run with --ignored"]
+async fn a_job_given_back_by_a_draining_worker_is_completed_by_another() -> TestResult {
+    let config = WorkerConfig::from_env()?;
+    let rest = Rest::new(&config)?;
+
+    // A job type of the catalogue of the Development environment, submitted only by this test.
+    let job_type = "interop.drain";
+    let job_id = rest.submit(job_type, json!({ "n": 9 })).await?;
+
+    let draining = config
+        .clone()
+        .with_worker_id(format!("sdk-interop-draining-{}", unique()?))?
+        .with_shutdown_grace(Duration::from_secs(2));
+    let draining_id = draining.worker_id().to_owned();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let first = tokio::spawn(
+        WorkerBuilder::new(draining)
+            .version(env!("CARGO_PKG_VERSION"))
+            .handler(Hold { job_type })
+            .run_until(async move {
+                let _ = stopped.await;
+            }),
+    );
+    rest.wait_until("the job to run on the first worker", || async {
+        let job = rest.get(&format!("/api/v1/jobs/{job_id}")).await?;
+        Ok(job["status"] == "Running" && job["attempts"][0]["workerId"] == draining_id.as_str())
+    })
+    .await?;
+
+    let _ = stop.send(());
+    rest.wait_until("the first worker to drain", || async {
+        Ok(rest.worker_status(&draining_id).await? == "Draining")
+    })
+    .await?;
+    let job = rest.get(&format!("/api/v1/jobs/{job_id}")).await?;
+    assert_eq!(job["status"], "Running", "{job}");
+    first.await??;
+    assert_eq!(rest.worker_status(&draining_id).await?, "Offline");
+
+    let job = rest.get(&format!("/api/v1/jobs/{job_id}")).await?;
+    assert_eq!(job["status"], "Queued", "{job}");
+    assert_eq!(job["attempts"][0]["outcome"], "Retryable", "{job}");
+    assert_eq!(job["attempts"][0]["error"]["code"], "worker_shutdown");
+
+    let taker = config.with_worker_id(format!("sdk-interop-taker-{}", unique()?))?;
+    let taker_id = taker.worker_id().to_owned();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let second = tokio::spawn(
+        WorkerBuilder::new(taker)
+            .version(env!("CARGO_PKG_VERSION"))
+            .handler(Echo { job_type })
+            .run_until(async move {
+                let _ = stopped.await;
+            }),
+    );
+    let job = rest.wait_terminal(&job_id).await?;
+    let _ = stop.send(());
+    second.await??;
+
+    assert_eq!(job["status"], "Succeeded", "{job}");
+    assert_eq!(job["attemptCount"], 2, "{job}");
+    assert_eq!(job["result"], json!({ "echo": { "n": 9 }, "attempt": 2 }));
+    assert_eq!(job["attempts"][1]["workerId"], taker_id.as_str());
+    Ok(())
+}
+
 fn unique() -> TestResult<String> {
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     Ok(format!("{}x{nanos}", std::process::id()))
@@ -262,6 +350,33 @@ impl Rest {
             .await?
             .error_for_status()?;
         Ok(serde_json::from_slice(&response.bytes().await?)?)
+    }
+
+    /// Status of a worker in `GET /api/v1/workers`.
+    async fn worker_status(&self, worker_id: &str) -> TestResult<String> {
+        let workers = self.get("/api/v1/workers").await?;
+        let status = workers["items"]
+            .as_array()
+            .and_then(|items| items.iter().find(|w| w["id"] == worker_id))
+            .and_then(|worker| worker["status"].as_str())
+            .ok_or_else(|| format!("the worker {worker_id} is not listed"))?;
+        Ok(status.to_owned())
+    }
+
+    /// Polls `check` until it holds, for at most 30 s.
+    async fn wait_until<F, Fut>(&self, what: &str, check: F) -> TestResult
+    where
+        F: Fn() -> Fut,
+        Fut: Future<Output = TestResult<bool>>,
+    {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !check().await? {
+            if Instant::now() > deadline {
+                return Err(format!("timed out waiting for {what}").into());
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        Ok(())
     }
 
     async fn wait_terminal(&self, job_id: &str) -> TestResult<Value> {

@@ -44,15 +44,17 @@ public sealed class ListJobTypesTests(ForgeApiDatabaseFactory factory) : IDispos
     }
 
     [Fact]
-    public async Task Each_type_counts_its_online_workers_and_types_missing_from_the_catalogue_are_not_listed()
+    public async Task Each_type_counts_its_online_workers_not_the_draining_ones_and_types_missing_from_the_catalogue_are_not_listed()
     {
         // Only this test declares TestJobTypes.Listed.
         var unknown = $"t{Guid.NewGuid():N}.unlisted";
-        string first = NewWorkerId(), second = NewWorkerId(), stopped = NewWorkerId();
+        string first = NewWorkerId(), second = NewWorkerId(), stopped = NewWorkerId(), draining = NewWorkerId();
         await _client.RegisterWorkerAsync(Request(first, [TestJobTypes.Listed, unknown]));
         await _client.RegisterWorkerAsync(Request(second, [TestJobTypes.Listed]));
         await _client.RegisterWorkerAsync(Request(stopped, [TestJobTypes.Listed]));
         await _client.DeregisterWorkerAsync(stopped);
+        await _client.RegisterWorkerAsync(Request(draining, [TestJobTypes.Listed]));
+        await _client.DrainWorkerAsync(draining);
 
         var items = await ListAsync();
 

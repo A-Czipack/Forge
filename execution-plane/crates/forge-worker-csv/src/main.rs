@@ -1,7 +1,9 @@
-//! Forge CSV worker: executes `csv.transform` jobs until Ctrl+C (SIGINT) or SIGTERM.
+//! Forge CSV worker: executes `csv.transform` jobs until Ctrl+C (SIGINT) or SIGTERM, then drains:
+//! it finishes its jobs in progress within `FORGE_SHUTDOWN_GRACE` and gives back the others.
 //!
 //! Configuration from the environment: `FORGE_CONTROL_PLANE_URL`, `FORGE_CONTROL_PLANE_CA_CERT`,
-//! `FORGE_WORKER_ID`, `FORGE_WORKER_CONCURRENCY` (execution-plane.md §6); log level from
+//! `FORGE_WORKER_ID`, `FORGE_WORKER_CONCURRENCY`, `FORGE_CANCEL_GRACE`, `FORGE_SHUTDOWN_GRACE`
+//! (execution-plane.md §6); log level from
 //! `RUST_LOG` (default `info`).
 
 use std::io::IsTerminal;

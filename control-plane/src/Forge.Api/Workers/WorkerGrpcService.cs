@@ -14,11 +14,12 @@ namespace Forge.Api.Workers;
 /// <summary>
 /// gRPC service called by workers (<c>forge.v1.WorkerService</c>, docs/architecture/worker-protocol.md).
 /// <c>RegisterWorker</c> and <c>DeregisterWorker</c> are served since F009 (<c>unknown_job_types</c> since F014), <c>LeaseJobs</c> since F010, <c>Heartbeat</c>,
-/// <c>CompleteJob</c> and <c>FailJob</c> since F011.
+/// <c>CompleteJob</c> and <c>FailJob</c> since F011, <c>DrainWorker</c> since F022.
 /// </summary>
 internal sealed partial class WorkerGrpcService(
     RegisterWorker registerWorker,
     DeregisterWorker deregisterWorker,
+    DrainWorker drainWorker,
     LeaseJobs leaseJobs,
     Heartbeat heartbeat,
     CompleteJob completeJob,
@@ -80,7 +81,33 @@ internal sealed partial class WorkerGrpcService(
     }
 
     /// <summary>
-    /// Long poll: up to <c>max_jobs</c> leased jobs, or none once <c>wait_timeout</c> (at most 20 s) elapsed. Cancelling the
+    /// The worker drains before stopping (F022): <c>Draining</c>, it is leased no more jobs and its pending long poll ends
+    /// without job; replaying the call succeeds. A worker never registered, or <c>Offline</c>, is <c>NOT_FOUND</c>.
+    /// </summary>
+    public override async Task<DrainWorkerResponse> DrainWorker(DrainWorkerRequest request, ServerCallContext context)
+    {
+        switch (await drainWorker.ExecuteAsync(request.WorkerId, context.CancellationToken))
+        {
+            case WorkerDraining draining:
+                LogDraining(draining.Worker.Id);
+                return new DrainWorkerResponse();
+
+            case DrainWorkerNotFound notFound:
+                throw new RpcException(new Status(
+                    StatusCode.NotFound,
+                    $"No online worker is registered with the id '{notFound.WorkerId}': register it again."));
+
+            case DrainWorkerInvalid invalid:
+                throw InvalidArgument("The drain is invalid", invalid.Errors);
+
+            default:
+                throw new InvalidOperationException("Unexpected drain result.");
+        }
+    }
+
+    /// <summary>
+    /// Long poll: up to <c>max_jobs</c> leased jobs, or none once <c>wait_timeout</c> (at most 20 s) elapsed, or at once for a
+    /// draining worker (within the next rescan when it drains during the wait, F022). Cancelling the
     /// call (deadline) ends the wait; jobs leased just before are then recovered when their lease expires (F016).
     /// </summary>
     public override async Task<LeaseJobsResponse> LeaseJobs(LeaseJobsRequest request, ServerCallContext context)
@@ -273,6 +300,9 @@ internal sealed partial class WorkerGrpcService(
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Worker {WorkerId} deregistered.")]
     private partial void LogDeregistered(string workerId);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Worker {WorkerId} draining: no more jobs are leased to it.")]
+    private partial void LogDraining(string workerId);
 
     [LoggerMessage(Level = LogLevel.Debug, Message = "Leased {Count} jobs to worker {WorkerId}.")]
     private partial void LogLeased(string workerId, int count);

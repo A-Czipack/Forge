@@ -52,7 +52,7 @@ async fn main() -> anyhow::Result<()> {
     WorkerBuilder::from_env()?          // FORGE_CONTROL_PLANE_URL, FORGE_WORKER_CONCURRENCY…
         .version(env!("CARGO_PKG_VERSION"))
         .handler(CsvTransformHandler::default())
-        .run_until_shutdown()            // SIGINT/SIGTERM (Ctrl+C sous Windows)
+        .run_until_shutdown()            // SIGINT/SIGTERM (Ctrl+C sous Windows) : drain, puis arrêt
         .await?;
     Ok(())
 }
@@ -73,8 +73,10 @@ flowchart TD
     Wait --> Loop
     HB[[Tâche heartbeat<br/>toutes les lease/3]] -. prolonge baux,<br/>reçoit annulations .-> Spawn
     Spawn --> Report[CompleteJob / FailJob]
-    Sig([SIGTERM]) --> Drain[stop LeaseJobs,<br/>attendre jobs en cours<br/>jusqu'à grace period]
-    Drain --> Bye[Deregister] --> End([fin])
+    Sig([SIGTERM]) --> Drain[DrainWorker, plus de LeaseJobs,<br/>attendre jobs en cours<br/>jusqu'à FORGE_SHUTDOWN_GRACE]
+    Drain -- délai écoulé<br/>ou 2e signal --> GiveBack[annuler les handlers restants,<br/>FailJob RETRYABLE worker_shutdown]
+    Drain -- plus de job --> Bye
+    GiveBack --> Bye[DeregisterWorker] --> End([fin])
 ```
 
 Règles du SDK :
@@ -87,9 +89,15 @@ Règles du SDK :
 - **Retentatives** avec backoff exponentiel (200 ms doublés jusqu'à 10 s, gigue entre la moitié et la totalité du délai) sur les pannes transitoires : `UNAVAILABLE`, `DEADLINE_EXCEEDED`, `CANCELLED`, `UNKNOWN` (exception du Control Plane), `INTERNAL`, `RESOURCE_EXHAUSTED`, `ABORTED`. `RegisterWorker` et `LeaseJobs` réessaient indéfiniment, au démarrage comme en cours de route ; `CompleteJob`/`FailJob` tant que le bail court ; un heartbeat manqué est refait à l'intervalle suivant. Le canal gRPC se reconnecte de lui-même (pings HTTP/2 toutes les 10 s pour détecter une connexion morte).
 - `NOT_FOUND` sur `LeaseJobs` ou `Heartbeat` (worker inconnu ou `Offline`) ⇒ nouvel enregistrement, une seule fois même si les deux le constatent ; les baux en cours sont gardés et prolongés par le heartbeat suivant.
 - `FAILED_PRECONDITION` sur `CompleteJob`/`FailJob` ⇒ résultat abandonné sans retentative. Tout autre code définitif arrête le worker en erreur (`WorkerError::Rejected`) pour `RegisterWorker`, `LeaseJobs` et `Heartbeat` ([worker-protocol.md §3](worker-protocol.md#3-codes-derreur)) ; pour `CompleteJob`/`FailJob`, il est journalisé et le résultat abandonné.
-- **Arrêt** (`run_until_shutdown`) : jusqu'au drain de F022, l'arrêt est immédiat : on cesse de prendre des baux, on annule les jobs en cours et abandonne leur résultat (ils seront repris ailleurs après expiration du bail, F016), puis `DeregisterWorker`. F022 ajoutera l'attente des jobs en cours pendant `FORGE_SHUTDOWN_GRACE`.
+- **Arrêt gracieux** (F022) : `run_until_shutdown` attend SIGINT ou SIGTERM (Ctrl+C sous Windows) ; `run_until(shutdown)` et `run_until_forced(shutdown, force)` font de même avec des futures (tests, intégration dans un autre hôte), `force` jouant le second signal.
+  1. *Drain* : au premier signal, le SDK ne lance plus de `LeaseJobs` et appelle `DrainWorker` (retentatives habituelles) ; le long poll en cours se poursuit, le Control Plane le termine sans job (les jobs qu'il apporterait malgré tout sont exécutés). Si `DrainWorker` est refusé définitivement (`NOT_FOUND`…), le SDK le journalise, coupe lui-même le long poll et poursuit le drain. Un worker qui n'est pas encore enregistré s'arrête aussitôt.
+  2. *Attente* : heartbeats, progression, annulations et rapports d'issue continuent ; le drain se termine dès qu'il n'y a plus de job en cours.
+  3. *Fin du délai* `FORGE_SHUTDOWN_GRACE`, ou second signal : le SDK annule le jeton des handlers restants, abandonne leurs tâches et envoie pour chacun `FailJob RETRYABLE` code `worker_shutdown` (`CANCELLED` si le client avait annulé le job), pour qu'il reparte sans attendre l'expiration de son bail. Ces rapports, comme ceux encore en cours, ont au plus 5 s après l'arrêt (et tant que le bail court) ; au-delà, ils sont abandonnés et les baux expirent (reprise par le reaper, F016). Avec `0s`, l'arrêt rend aussitôt les jobs en cours ; `force` terminée avant `shutdown` aussi.
+  4. *Désenregistrement* : `DeregisterWorker` (5 s au plus), puis fin de `run_until_*`. L'orchestrateur doit donc laisser au moins `FORGE_SHUTDOWN_GRACE` + 10 s entre SIGTERM et SIGKILL (§7).
+
+  Le registre des baux sert aussi au comptage des jobs en cours, journalisé au début du drain et à chaque job terminé pendant le drain, comme les jobs rendus à la fin du délai et la fin de l'arrêt. Un rejet définitif de `RegisterWorker`, `LeaseJobs` ou `Heartbeat` arrête aussi le worker sans délai, en rendant ses jobs. Si le Control Plane oublie le worker pendant le drain (`NOT_FOUND` sur un heartbeat), le SDK se réenregistre pour garder ses baux, ce qui le repasse `Online` côté Control Plane ; il ne reprend pas de job pour autant.
 - Une panique dans un handler est capturée et convertie en `JobError::Retryable` de code `handler_panicked` ; un job d'un type sans handler échoue en `FATAL unsupported_job_type`.
-- **Annulation par le client** (F019) : à réception d'un `lease_id` dans `cancel_requested` d'un heartbeat, le SDK annule le jeton du handler (`ctx.cancellation()`), une seule fois, sans interrompre sa tâche : le handler doit observer le jeton. Le bail continue d'être prolongé. Quand le handler rend la main : `Ok` ⇒ `CompleteJob` (le job sera `Succeeded`), `JobError::Retryable` ⇒ `FailJob CANCELLED` (code conservé, `cancelled` pour le worker CSV ; une panique ou un échec de téléversement du résultat aussi), `JobError::Fatal` ⇒ `FailJob FATAL` (une vraie erreur reste visible). S'il n'a pas rendu la main `FORGE_CANCEL_GRACE` après la réception de la demande, sa tâche est abandonnée comme pour un bail perdu (une tâche `spawn_blocking` ne peut pas être tuée : son thread finit seul, mais le slot est rendu) et le SDK envoie `FailJob CANCELLED` code `cancel_grace_exceeded`. Le registre des baux (`leases`) garde, par bail, l'instant de la demande et deux jetons : celui de la tentative (arrêt : bail perdu ou expiré, échéance atteinte, arrêt du worker ; résultat abandonné) et, son enfant, celui du handler (aussi annulé seul par la demande ; résultat remonté).
+- **Annulation par le client** (F019) : à réception d'un `lease_id` dans `cancel_requested` d'un heartbeat, le SDK annule le jeton du handler (`ctx.cancellation()`), une seule fois, sans interrompre sa tâche : le handler doit observer le jeton. Le bail continue d'être prolongé. Quand le handler rend la main : `Ok` ⇒ `CompleteJob` (le job sera `Succeeded`), `JobError::Retryable` ⇒ `FailJob CANCELLED` (code conservé, `cancelled` pour le worker CSV ; une panique ou un échec de téléversement du résultat aussi), `JobError::Fatal` ⇒ `FailJob FATAL` (une vraie erreur reste visible). S'il n'a pas rendu la main `FORGE_CANCEL_GRACE` après la réception de la demande, sa tâche est abandonnée comme pour un bail perdu (une tâche `spawn_blocking` ne peut pas être tuée : son thread finit seul, mais le slot est rendu) et le SDK envoie `FailJob CANCELLED` code `cancel_grace_exceeded`. Le registre des baux (`leases`) garde, par bail, l'instant de la demande et deux jetons : celui de la tentative (arrêt : bail perdu ou expiré, échéance atteinte ; résultat abandonné) et, son enfant, celui du handler (aussi annulé seul par la demande ; résultat remonté). L'arrêt du worker (F022) annule le jeton du handler et rend le job, sans abandonner le rapport.
 
 ## 5. Worker CSV (`csv.transform`)
 
@@ -140,7 +148,7 @@ Erreurs (code de `FailJob`) :
 | `invalid_encoding` | `Fatal` | UTF-8 invalide ; numéro de ligne dans le message. |
 | `input_not_found` | `Fatal` | Artefact d'entrée inconnu (`404`). |
 | `input_read_failed` / `output_write_failed` | `Retryable` (`Fatal` si le Control Plane refuse la requête : `4xx` hors `408`/`429`) | Lecture de l'entrée ou téléversement de la sortie en échec. |
-| `cancelled` | `Retryable` | Tentative annulée : bail perdu ou arrêt (résultat abandonné par le SDK), ou job annulé par le client (le SDK l'envoie en `FailJob CANCELLED`, F019). |
+| `cancelled` | `Retryable` | Tentative annulée : bail perdu ou arrêt du worker (résultat abandonné par le SDK, qui rend le job en `worker_shutdown` à l'arrêt, F022), ou job annulé par le client (le SDK l'envoie en `FailJob CANCELLED`, F019). |
 
 Idempotence : chaque tentative crée son propre artefact de sortie, l'entrée n'est jamais modifiée ; une tentative rejouée produit un nouvel artefact identique, et seul celui de la tentative gagnante est référencé par le résultat. En cas d'échec, le téléversement est interrompu : aucun artefact n'est créé. Les sorties des tentatives perdues restent orphelines jusqu'à leur purge (F029).
 
@@ -153,7 +161,16 @@ Idempotence : chaque tentative crée son propre artefact de sortie, l'entrée n'
 | `FORGE_WORKER_ID` | hostname + pid | Identifiant stable du worker. |
 | `FORGE_WORKER_CONCURRENCY` | nb CPU | Nombre de jobs simultanés. |
 | `FORGE_CANCEL_GRACE` | `10s` | Délai laissé à un handler pour rendre la main après l'annulation de son job par le client (F019) ; au-delà, sa tâche est abandonnée. `0s` = abandon immédiat. |
-| `FORGE_SHUTDOWN_GRACE` | `30s` | Délai d'arrêt gracieux (F022). |
+| `FORGE_SHUTDOWN_GRACE` | `30s` | Délai laissé aux jobs en cours pour se terminer après SIGTERM ou SIGINT (F022) ; au-delà, ils sont rendus au Control Plane (`worker_shutdown`). `0s` = rendus aussitôt. |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | — | Export OpenTelemetry (F024). |
 
-Une variable vide vaut absente. `FORGE_CONTROL_PLANE_URL` doit être une origine `https://hôte:port` (ni `http://`, ni chemin) ; `FORGE_WORKER_ID` compte 1 à 128 caractères ASCII imprimables (l'identifiant par défaut est réduit à ces caractères) ; `FORGE_WORKER_CONCURRENCY` est un entier ≥ 1 ; `FORGE_CANCEL_GRACE` est un entier suivi de son unité, `ms`, `s`, `m` ou `h` (`500ms`, `10s`). TLS : `rustls` avec le fournisseur cryptographique `ring` pour le gRPC (`tonic`) comme pour les artefacts (`reqwest`) ; `ring::default_provider` est déprécié depuis rustls 0.23.48 (pas d'échange de clés post-quantique) : passer à `aws-lc-rs` est une décision à part (compilation C avec CMake).
+Une variable vide vaut absente. `FORGE_CONTROL_PLANE_URL` doit être une origine `https://hôte:port` (ni `http://`, ni chemin) ; `FORGE_WORKER_ID` compte 1 à 128 caractères ASCII imprimables (l'identifiant par défaut est réduit à ces caractères) ; `FORGE_WORKER_CONCURRENCY` est un entier ≥ 1 ; `FORGE_CANCEL_GRACE` et `FORGE_SHUTDOWN_GRACE` sont un entier suivi de son unité, `ms`, `s`, `m` ou `h` (`500ms`, `10s`). TLS : `rustls` avec le fournisseur cryptographique `ring` pour le gRPC (`tonic`) comme pour les artefacts (`reqwest`) ; `ring::default_provider` est déprécié depuis rustls 0.23.48 (pas d'échange de clés post-quantique) : passer à `aws-lc-rs` est une décision à part (compilation C avec CMake).
+
+## 7. Déploiement
+
+L'orchestrateur envoie SIGTERM puis, après son propre délai, SIGKILL : ce délai doit dépasser `FORGE_SHUTDOWN_GRACE` de quoi rendre les jobs restants et se désenregistrer, soit au moins 10 s de plus (F022) :
+
+- docker-compose : `stop_grace_period` du service (40 s pour le worker CSV de [deploy/docker-compose.yml](../../deploy/docker-compose.yml), avec le délai de grâce par défaut de 30 s) ;
+- Kubernetes : `terminationGracePeriodSeconds` du pod (par exemple 40 pour 30 s de grâce), sans `preStop` qui retarderait le signal.
+
+Un worker tué avant la fin de son arrêt laisse ses baux expirer : ses jobs sont repris par le reaper (F016), comme après un plantage.

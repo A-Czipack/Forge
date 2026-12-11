@@ -85,6 +85,54 @@ public sealed class WorkerTests
         Assert.Equal(_now, worker.LastHeartbeatAt);
     }
 
+    [Fact]
+    public void An_online_worker_drains_and_draining_again_changes_nothing()
+    {
+        var worker = Worker.Register("worker-1", [_csv], 4, "1.0.0", null, _now);
+
+        Assert.True(worker.Drain());
+        Assert.Equal(WorkerStatus.Draining, worker.Status);
+
+        Assert.True(worker.Drain());
+        Assert.Equal(WorkerStatus.Draining, worker.Status);
+        Assert.Equal([_csv], worker.JobTypes);
+        Assert.Equal(_now, worker.LastHeartbeatAt);
+    }
+
+    [Fact]
+    public void An_offline_worker_does_not_drain()
+    {
+        var worker = Worker.Register("worker-1", [_csv], 4, "1.0.0", null, _now);
+        worker.Deregister();
+
+        Assert.False(worker.Drain());
+        Assert.Equal(WorkerStatus.Offline, worker.Status);
+    }
+
+    [Fact]
+    public void A_draining_worker_goes_offline_when_it_deregisters_and_online_when_it_registers_again()
+    {
+        var worker = Worker.Register("worker-1", [_csv], 4, "1.0.0", null, _now);
+        worker.Drain();
+
+        worker.Reregister([_csv], 4, "1.0.0", null, _now.AddMinutes(1));
+        Assert.Equal(WorkerStatus.Online, worker.Status);
+
+        worker.Drain();
+        worker.Deregister();
+        Assert.Equal(WorkerStatus.Offline, worker.Status);
+    }
+
+    [Fact]
+    public void A_silent_draining_worker_goes_offline()
+    {
+        var worker = Worker.Register("worker-1", [_csv], 1, "", null, _now);
+        worker.Drain();
+
+        Assert.True(worker.GoOfflineIfSilent(_now.AddMinutes(1), TimeSpan.FromSeconds(30)));
+        Assert.Equal(WorkerStatus.Offline, worker.Status);
+    }
+
     [Theory]
     [InlineData("worker-1", true)]
     [InlineData("host.example:42/worker #1", true)]

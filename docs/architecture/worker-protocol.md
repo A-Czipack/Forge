@@ -23,6 +23,7 @@ service WorkerService {
   rpc CompleteJob(CompleteJobRequest)       returns (CompleteJobResponse);
   rpc FailJob(FailJobRequest)               returns (FailJobResponse);
   rpc DeregisterWorker(DeregisterWorkerRequest) returns (DeregisterWorkerResponse);
+  rpc DrainWorker(DrainWorkerRequest)       returns (DrainWorkerResponse);       // F022
 }
 
 message RegisterWorkerRequest {
@@ -90,6 +91,12 @@ enum FailureKind {
   FAILURE_KIND_CANCELLED = 3;   // confirmation d'annulation
 }
 message FailJobResponse {}
+
+message DeregisterWorkerRequest { string worker_id = 1; }
+message DeregisterWorkerResponse {}
+
+message DrainWorkerRequest { string worker_id = 1; }
+message DrainWorkerResponse {}
 ```
 
 ### 2.1 Enregistrement (F009)
@@ -103,7 +110,8 @@ message FailJobResponse {}
 
 - `LeaseJobs` attribue au worker au plus `max_jobs` jobs `Queued` de ses types déclarés, plafonné sans erreur à son `max_concurrency`, du plus prioritaire au plus anciennement disponible. Chaque job reçu est `Running` sous un nouveau bail : `lease_id` (UUIDv7, jeton de fencing), `attempt` (rang de la tentative, à partir de 1), `lease_expires_at` (début de la tentative + `lease_duration`, plafonné à `deadline`), `deadline` (échéance de la tentative : son début + timeout du job ; absent si le job n'a pas de timeout, [job-lifecycle.md §6](job-lifecycle.md#6-timeout-dexécution)), `payload` (l'objet JSON soumis ; les nombres d'un `Struct` sont des doubles, un entier au-delà de 2⁵³ perd sa précision) ; `trace_context` reste vide jusqu'à F024.
 - Sans job disponible, l'appel attend jusqu'à `wait_timeout`, plafonné à 20 s, puis renvoie une liste vide ; `wait_timeout` absent ou nul : réponse immédiate. Un job soumis pendant l'attente est remis en moins de 500 ms.
-- Erreurs : `worker_id` jamais enregistré ou worker `Offline` (désenregistré) ⇒ `NOT_FOUND` (se réenregistrer) ; `worker_id` invalide, `max_jobs = 0`, `wait_timeout` négatif ou mal formé ⇒ `INVALID_ARGUMENT` (toutes les règles ensemble, comme `RegisterWorker`).
+- Un worker `Draining` (§2.5) ne reçoit aucun job : l'appel répond aussitôt par une liste vide, et une attente en cours se termine vide au plus tard au re-scan suivant (1 s) une fois le worker passé `Draining`, quelle que soit l'instance du Control Plane qui a reçu `DrainWorker`.
+- Erreurs : `worker_id` jamais enregistré ou worker `Offline` (désenregistré), à l'entrée ou à un re-scan de l'attente ⇒ `NOT_FOUND` (se réenregistrer) ; `worker_id` invalide, `max_jobs = 0`, `wait_timeout` négatif ou mal formé ⇒ `INVALID_ARGUMENT` (toutes les règles ensemble, comme `RegisterWorker`).
 - Un appel annulé (deadline) se termine aussitôt côté serveur ; il est sans effet s'il n'avait encore pris aucun job, sinon les jobs pris expirent avec leur bail (F016). Garder une deadline d'appel supérieure à `wait_timeout`.
 
 ### 2.3 Heartbeat (F011)
@@ -121,6 +129,13 @@ message FailJobResponse {}
 - `FailJob` sous le bail courant et non expiré : la tentative prend l'issue `kind` et l'erreur (`error_code`, `error_message`), qui devient la dernière erreur du job. `RETRYABLE` ⇒ job remis en file après un backoff exponentiel (`available_at` = maintenant + délai, [job-lifecycle.md §2](job-lifecycle.md#2-tentatives-et-retries), F017) s'il reste des tentatives, sinon `Failed` ; `FATAL` ⇒ `Failed` ; `CANCELLED` n'est accepté qu'après une demande d'annulation (F019), sinon `FAILED_PRECONDITION`. Le message est tronqué à 4 096 caractères.
 - Validation (`INVALID_ARGUMENT`, toutes les règles ensemble, job inchangé) : `lease_id` qui n'est pas un UUID (`xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`), `result` de plus de 1 Mio ou contenant une valeur sans type, `kind` absent ou inconnu, `error_code` vide ou de plus de 128 caractères.
 - Fencing et idempotence : voir §3. Rejouer le même appel sous le même `lease_id` avec la même issue réussit sans nouvelle transition (le résultat et l'erreur enregistrés la première fois sont conservés) ; une autre issue sous ce bail, un bail expiré, obsolète ou inconnu ⇒ `FAILED_PRECONDITION`, job inchangé.
+
+### 2.5 Arrêt gracieux : drain (F022)
+
+- `DrainWorker` passe le worker `Draining` : il ne reçoit plus de job (§2.2) et termine ceux qu'il détient ; `Heartbeat`, `CompleteJob` et `FailJob` fonctionnent normalement. Le rejouer réussit ; un `worker_id` jamais enregistré ou `Offline` ⇒ `NOT_FOUND`, un `worker_id` invalide ⇒ `INVALID_ARGUMENT`.
+- `RegisterWorker` (redémarrage) repasse un worker `Draining` à `Online` ; `DeregisterWorker` le passe `Offline` ; sans signe de vie, il passe `Offline` comme un worker `Online` (§2.1).
+- Ajout rétrocompatible au protocole `v1` (§4) : un worker qui n'appelle pas `DrainWorker` s'arrête comme avant, ses baux expirent.
+- Un job que le worker rend à la fin de son délai d'arrêt l'est par `FailJob RETRYABLE` code `worker_shutdown` : la tentative compte et le job repart après le backoff (décision Q2 de [F022](../features/F022-arret-gracieux-drain-workers.md#questions--décisions)). Côté SDK : [execution-plane.md §4](execution-plane.md#4-boucle-dexécution-du-sdk).
 
 ## 3. Codes d'erreur
 

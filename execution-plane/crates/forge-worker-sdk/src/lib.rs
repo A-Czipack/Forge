@@ -13,6 +13,10 @@
 //!   is cancelled and dropped, and nothing is reported (the Control Plane ends it in timeout);
 //! - report of the outcome (`CompleteJob` / `FailJob`), retried with backoff on transient
 //!   failures while the lease runs;
+//! - graceful shutdown on SIGTERM or Ctrl+C: the worker announces its drain (`DrainWorker`),
+//!   takes no more jobs and has `FORGE_SHUTDOWN_GRACE` to finish the ones in progress; beyond,
+//!   or at a second signal, it gives them back (`FailJob` retryable `worker_shutdown`), then
+//!   deregisters;
 //! - reconnection with backoff, at startup or later, and new registration if the Control Plane
 //!   no longer knows the worker;
 //! - streamed reading and writing of artifacts ([`JobContext::artifacts`]);
@@ -36,7 +40,7 @@ pub use artifacts::{
 pub use async_trait::async_trait;
 pub use config::{
     CANCEL_GRACE_VAR, CONTROL_PLANE_CA_CERT_VAR, CONTROL_PLANE_URL_VAR, ConfigError,
-    WORKER_CONCURRENCY_VAR, WORKER_ID_VAR, WorkerConfig,
+    SHUTDOWN_GRACE_VAR, WORKER_CONCURRENCY_VAR, WORKER_ID_VAR, WorkerConfig,
 };
 pub use handler::{JobContext, JobError, JobHandler};
 pub use runtime::{WorkerBuilder, WorkerError};

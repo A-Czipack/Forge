@@ -164,6 +164,11 @@ impl LeaseRegistry {
         self.lock().remove(lease_id);
     }
 
+    /// Number of leases held: the attempts in progress.
+    pub fn len(&self) -> usize {
+        self.lock().len()
+    }
+
     /// What to send in a heartbeat: each lease id, with the progress of its attempt when it
     /// changed since the last heartbeat that kept the lease.
     pub fn heartbeat(&self) -> Vec<(String, Option<Progress>)> {

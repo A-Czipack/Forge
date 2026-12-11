@@ -100,8 +100,11 @@ services:
       RUST_LOG: ${RUST_LOG:-info}
     volumes:
       - forge-certs:/certs:ro
-    # The worker stops on SIGINT or SIGTERM, dropping its jobs in progress; their drain comes with F022.
+    # On SIGINT or SIGTERM the worker drains (F022): it takes no more jobs and has FORGE_SHUTDOWN_GRACE
+    # (30 s by default) to finish the ones in progress, then gives the rest back and deregisters. The
+    # stop grace period leaves it 10 s more for that before SIGKILL.
     stop_signal: SIGINT
+    stop_grace_period: 40s
 
 volumes:
   postgres-data:

@@ -111,6 +111,22 @@ public sealed class Worker
     public void Deregister() => Status = WorkerStatus.Offline;
 
     /// <summary>
+    /// The worker announced that it drains (F022): <see cref="WorkerStatus.Online"/> or <see cref="WorkerStatus.Draining"/>
+    /// → <see cref="WorkerStatus.Draining"/>. It is leased no more jobs and finishes the ones it holds, under their leases.
+    /// Returns false, without change, for an <see cref="WorkerStatus.Offline"/> worker: it must register again.
+    /// </summary>
+    public bool Drain()
+    {
+        if (Status == WorkerStatus.Offline)
+        {
+            return false;
+        }
+
+        Status = WorkerStatus.Draining;
+        return true;
+    }
+
+    /// <summary>
     /// The worker has sent no sign of life for longer than <paramref name="silence"/> (F016): <see cref="WorkerStatus.Online"/>
     /// or <see cref="WorkerStatus.Draining"/> → <see cref="WorkerStatus.Offline"/>. Its leases are not touched: they expire.
     /// Returns true when the worker went offline, false when it is still alive or already offline.

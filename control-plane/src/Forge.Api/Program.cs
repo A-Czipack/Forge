@@ -73,6 +73,7 @@ builder.Services.AddScoped<UploadArtifact>();
 builder.Services.AddScoped<DownloadArtifact>();
 builder.Services.AddScoped<RegisterWorker>();
 builder.Services.AddScoped<DeregisterWorker>();
+builder.Services.AddScoped<DrainWorker>();
 builder.Services.AddScoped<ListWorkers>();
 builder.Services.AddScoped<ListJobTypes>();
 builder.Services.AddScoped<LeaseJobs>();

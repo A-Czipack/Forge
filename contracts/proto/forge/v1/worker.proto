@@ -24,8 +24,11 @@ service WorkerService {
   rpc CompleteJob(CompleteJobRequest) returns (CompleteJobResponse);
   // Reports a failed or cancelled attempt. Idempotent for a given lease_id.
   rpc FailJob(FailJobRequest) returns (FailJobResponse);
-  // Announces that the worker stops taking jobs (graceful shutdown).
+  // Announces that the worker stops (end of its graceful shutdown).
   rpc DeregisterWorker(DeregisterWorkerRequest) returns (DeregisterWorkerResponse);
+  // Announces that the worker drains: it takes no more jobs and finishes the ones it holds.
+  // Its pending LeaseJobs ends without job. Idempotent.
+  rpc DrainWorker(DrainWorkerRequest) returns (DrainWorkerResponse);
 }
 
 message RegisterWorkerRequest {
@@ -132,3 +135,9 @@ message DeregisterWorkerRequest {
 }
 
 message DeregisterWorkerResponse {}
+
+message DrainWorkerRequest {
+  string worker_id = 1;
+}
+
+message DrainWorkerResponse {}

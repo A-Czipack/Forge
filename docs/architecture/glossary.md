@@ -14,6 +14,7 @@
 | **Progression** (progress) | Avancement de la tentative en cours rapporté par son handler (`report_progress`) : fraction de 0 à 1 et message libre, transmis par le heartbeat et exposé par `GET /jobs/{id}` (F021). Remise à zéro à chaque nouvelle tentative, conservée à la fin du job. |
 | **Reaper** | Tâche de fond du Control Plane qui détecte les baux expirés et remet les jobs en file (ou les passe en échec). |
 | **Worker** | Processus Rust de l'Execution Plane qui exécute des jobs. Possède un `worker_id`, des capacités et une concurrence maximale. |
+| **Drain** | Arrêt gracieux d'un worker (F022) : statut `Draining`, il ne reçoit plus de job et termine ceux qu'il détient pendant son délai de grâce (`FORGE_SHUTDOWN_GRACE`), puis rend les restants (`worker_shutdown`) et se désenregistre. |
 | **Capacité** | `JobType` qu'un worker déclare savoir exécuter. |
 | **Handler** | Implémentation, dans un worker, du traitement d'un `JobType` (trait `JobHandler`). |
 | **Control Plane** | Moteur central .NET : API, persistance, ordonnancement, suivi d'état. |

@@ -99,6 +99,8 @@ sequenceDiagram
 
 Depuis F016, le `LeaseReaper` ([control-plane.md §6](control-plane.md#6-tâches-de-fond)) conclut la tentative dont le bail est échu par l'issue `LeaseExpired` (erreur `LeaseExpired`, qui devient la dernière erreur du job), puis le job passe `Cancelled` si une annulation a été demandée, sinon `Queued` s'il reste des tentatives (disponible après le backoff de la tentative expirée, §2), sinon `Failed`. Un job est repris au plus `lease_duration` + 5 s + backoff + 1 s après le dernier heartbeat de son worker (~42 s avec les valeurs par défaut, après la tentative 1). Le `WorkerLivenessTracker` passe en parallèle le worker silencieux `Offline` après 30 s sans heartbeat ; c'est informationnel, les baux font foi.
 
+Un worker arrêté proprement (SIGTERM, F022) n'attend pas l'expiration de ses baux : il termine ses jobs pendant son délai de grâce, puis rend les restants par `FailJob RETRYABLE` code `worker_shutdown`. La tentative compte (issue `Retryable`) et le job repart après le backoff (§2), ou passe `Cancelled` si son annulation avait été demandée ([execution-plane.md §4](execution-plane.md#4-boucle-dexécution-du-sdk)).
+
 ## 5. Annulation
 
 1. `POST /api/v1/jobs/{id}/cancel`.

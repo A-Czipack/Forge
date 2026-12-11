@@ -1,22 +1,24 @@
 //! The worker runtime (execution-plane.md §4): registration, lease loop bounded by the
-//! concurrency, grouped heartbeat, execution of attempts and report of their outcome.
+//! concurrency, grouped heartbeat, execution of attempts and report of their outcome, graceful
+//! shutdown (drain).
 
 use std::any::Any;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use anyhow::anyhow;
 use forge_proto::forge::v1::worker_service_client::WorkerServiceClient;
 use forge_proto::forge::v1::{
-    CompleteJobRequest, DeregisterWorkerRequest, FailJobRequest, FailureKind, HeartbeatRequest,
-    LeaseJobsRequest, LeaseProgress, LeasedJob, RegisterWorkerRequest, RegisterWorkerResponse,
+    CompleteJobRequest, DeregisterWorkerRequest, DrainWorkerRequest, FailJobRequest, FailureKind,
+    HeartbeatRequest, LeaseJobsRequest, LeaseProgress, LeasedJob, RegisterWorkerRequest,
+    RegisterWorkerResponse,
 };
 use prost_types::Struct;
 use serde_json::{Map, Value};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
 use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep, sleep_until};
 use tokio_util::sync::CancellationToken;
@@ -38,6 +40,12 @@ const LEASE_WAIT: Duration = Duration::from_secs(20);
 const CALL_TIMEOUT: Duration = Duration::from_secs(10);
 /// Time allowed to `DeregisterWorker` when the worker stops.
 const DEREGISTER_TIMEOUT: Duration = Duration::from_secs(5);
+/// Time allowed, once the worker stops, to report the outcomes still pending and to give back
+/// the jobs in progress: with [`DEREGISTER_TIMEOUT`], what the orchestrator must allow beyond
+/// the shutdown grace (execution-plane.md §6).
+const RELEASE_TIMEOUT: Duration = Duration::from_secs(5);
+/// Error code of an attempt given back because the worker stops (F022).
+const WORKER_SHUTDOWN: &str = "worker_shutdown";
 /// Shortest time allowed to a heartbeat.
 const MIN_HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(1);
 /// Largest result sent inline: beyond, it is uploaded as an artifact (ADR-0009).
@@ -100,29 +108,50 @@ impl WorkerBuilder {
         self
     }
 
-    /// Runs the worker until Ctrl+C (SIGINT) or SIGTERM.
+    /// Runs the worker until Ctrl+C (SIGINT) or SIGTERM, then drains it (see
+    /// [`run_until_forced`](Self::run_until_forced)); a second signal ends the drain at once.
     pub async fn run_until_shutdown(self) -> Result<(), WorkerError> {
-        let signal = shutdown_signal().map_err(WorkerError::Signal)?;
-        self.run_until(signal).await
+        let mut signals = Signals::listen().map_err(WorkerError::Signal)?;
+        let (first_tx, first) = oneshot::channel::<()>();
+        // Listens for both signals in one future: the first one starts the drain, the second
+        // one forces the stop.
+        let second = async move {
+            signals.recv().await;
+            let _ = first_tx.send(());
+            signals.recv().await;
+        };
+        self.run_until_forced(
+            async move {
+                if first.await.is_err() {
+                    std::future::pending::<()>().await;
+                }
+            },
+            second,
+        )
+        .await
     }
 
-    /// Runs the worker until `shutdown` completes, then stops at once: no more leases, the
-    /// attempts in progress are cancelled and their outcome dropped (their leases expire),
-    /// and the worker deregisters. Ends earlier with an error if the Control Plane rejects
-    /// the worker (a non-transient error other than `NOT_FOUND`).
+    /// Runs the worker until `shutdown` completes, then drains it (see
+    /// [`run_until_forced`](Self::run_until_forced)), without a way to force the stop.
     pub async fn run_until(self, shutdown: impl Future<Output = ()>) -> Result<(), WorkerError> {
-        let worker = Arc::new(Worker::new(self)?);
-        let stop = worker.stop.clone();
-        let run = worker.run();
-        tokio::pin!(run, shutdown);
-        tokio::select! {
-            result = &mut run => return result,
-            () = &mut shutdown => {
-                info!("shutdown requested, stopping the worker");
-                stop.cancel();
-            }
-        }
-        run.await
+        self.run_until_forced(shutdown, std::future::pending())
+            .await
+    }
+
+    /// Runs the worker until `shutdown` completes, then drains it: the worker announces it to
+    /// the Control Plane (`DrainWorker`), takes no more jobs and waits for the attempts in
+    /// progress, for at most the shutdown grace ([`WorkerConfig::shutdown_grace`]). When the
+    /// grace is over, or as soon as `force` completes (usually a second signal), the handlers
+    /// still running are cancelled and dropped and their jobs given back to the Control Plane
+    /// (`FailJob` retryable `worker_shutdown`). The worker then deregisters. Ends earlier with
+    /// an error if the Control Plane rejects the worker (a non-transient error other than
+    /// `NOT_FOUND`).
+    pub async fn run_until_forced(
+        self,
+        shutdown: impl Future<Output = ()>,
+        force: impl Future<Output = ()>,
+    ) -> Result<(), WorkerError> {
+        Arc::new(Worker::new(self)?).drive(shutdown, force).await
     }
 }
 
@@ -209,8 +238,18 @@ struct Worker {
     retry: RetryPolicy,
     /// Time a handler has to return once its job is cancelled by its client.
     cancel_grace: Duration,
-    /// Cancelled when the worker stops; parent of the cancellation of every attempt.
+    /// Time the worker has, once asked to stop, to finish its attempts in progress.
+    shutdown_grace: Duration,
+    /// Cancelled when the worker stops for good (end of the drain, forced stop, rejection):
+    /// the handlers still running are dropped and their jobs given back.
     stop: CancellationToken,
+    /// Instant the worker stopped: start of [`RELEASE_TIMEOUT`].
+    stopped_at: OnceLock<Instant>,
+    /// Cancelled when the worker drains, or stops: it takes no more jobs. Child of `stop`.
+    draining: CancellationToken,
+    /// Cancelled to end the pending `LeaseJobs` at once: when the worker stops, or when the
+    /// Control Plane refused the drain (it would not end it). Child of `stop`.
+    cut_leasing: CancellationToken,
 }
 
 impl Worker {
@@ -236,6 +275,7 @@ impl Worker {
 
         let concurrency = config.concurrency().get();
         let slots = usize::try_from(concurrency).unwrap_or(Semaphore::MAX_PERMITS);
+        let stop = CancellationToken::new();
         Ok(Self {
             client: WorkerServiceClient::new(connect::grpc_channel(&config)?),
             artifacts: ArtifactClient::new(&config)?,
@@ -258,8 +298,72 @@ impl Worker {
             register_lock: tokio::sync::Mutex::new(()),
             retry,
             cancel_grace: config.cancel_grace(),
-            stop: CancellationToken::new(),
+            shutdown_grace: config.shutdown_grace(),
+            draining: stop.child_token(),
+            cut_leasing: stop.child_token(),
+            stop,
+            stopped_at: OnceLock::new(),
         })
+    }
+
+    /// Runs the worker; drains it once `shutdown` completes, until the end of the shutdown
+    /// grace or `force`, whichever comes first (F022).
+    async fn drive(
+        self: Arc<Self>,
+        shutdown: impl Future<Output = ()>,
+        force: impl Future<Output = ()>,
+    ) -> Result<(), WorkerError> {
+        let run = Arc::clone(&self).run();
+        tokio::pin!(run, shutdown, force);
+        tokio::select! {
+            result = &mut run => return result,
+            () = &mut shutdown => {}
+            () = &mut force => {
+                warn!(
+                    jobs_in_progress = self.leases.len(),
+                    "immediate shutdown requested, giving back the jobs in progress"
+                );
+                self.shut_down();
+                return run.await;
+            }
+        }
+
+        let grace = self.shutdown_grace;
+        info!(
+            jobs_in_progress = self.leases.len(),
+            grace = ?grace,
+            "shutdown requested, draining the worker: no more jobs taken"
+        );
+        self.draining.cancel();
+        let announce = self.announce_drain();
+        let grace_over = sleep(grace);
+        tokio::pin!(announce, grace_over);
+        let mut announced = false;
+        loop {
+            tokio::select! {
+                result = &mut run => return result,
+                () = &mut announce, if !announced => announced = true,
+                () = &mut grace_over => {
+                    if self.leases.len() > 0 {
+                        warn!(
+                            jobs_in_progress = self.leases.len(),
+                            grace = ?grace,
+                            "shutdown grace over, giving back the jobs in progress"
+                        );
+                    }
+                    break;
+                }
+                () = &mut force => {
+                    warn!(
+                        jobs_in_progress = self.leases.len(),
+                        "second shutdown request, giving back the jobs in progress"
+                    );
+                    break;
+                }
+            }
+        }
+        self.shut_down();
+        run.await
     }
 
     async fn run(self: Arc<Self>) -> Result<(), WorkerError> {
@@ -269,7 +373,11 @@ impl Worker {
             concurrency = self.registration.max_concurrency,
             "worker starting"
         );
-        if !self.register(0).await? {
+        let registered = tokio::select! {
+            registered = self.register(0) => registered?,
+            () = self.draining.cancelled() => false,
+        };
+        if !registered {
             info!("worker stopped before registering");
             return Ok(());
         }
@@ -277,14 +385,96 @@ impl Worker {
         let heartbeat = tokio::spawn(Arc::clone(&self).heartbeat_loop().in_current_span());
         let mut attempts = JoinSet::new();
         let leasing = Arc::clone(&self).lease_loop(&mut attempts).await;
-        self.stop.cancel();
-        while attempts.join_next().await.is_some() {}
+        self.finish_attempts(&mut attempts).await;
+        self.shut_down();
         let heartbeat = heartbeat
             .await
             .unwrap_or_else(|error| Err(WorkerError::Task(error.to_string())));
         self.deregister().await;
         info!("worker stopped");
         leasing.and(heartbeat)
+    }
+
+    /// Stops the worker for good: no more leases nor heartbeats, the handlers still running are
+    /// dropped and their jobs given back within [`RELEASE_TIMEOUT`].
+    fn shut_down(&self) {
+        let _ = self.stopped_at.set(Instant::now());
+        self.stop.cancel();
+    }
+
+    /// Completes once [`RELEASE_TIMEOUT`] has elapsed since the worker stopped: the reports not
+    /// sent by then are dropped.
+    async fn release_over(&self) {
+        self.stop.cancelled().await;
+        let stopped_at = self.stopped_at.get().copied().unwrap_or_else(Instant::now);
+        sleep_until(stopped_at + RELEASE_TIMEOUT).await;
+    }
+
+    /// Waits for the attempts in progress once the worker takes no more jobs: while it drains,
+    /// until they end; once it stops, they give back their job.
+    async fn finish_attempts(&self, attempts: &mut JoinSet<()>) {
+        if !attempts.is_empty() && !self.stop.is_cancelled() {
+            info!(
+                jobs_in_progress = attempts.len(),
+                "waiting for the jobs in progress"
+            );
+        }
+        while attempts.join_next().await.is_some() {
+            if !self.stop.is_cancelled() {
+                info!(
+                    jobs_in_progress = attempts.len(),
+                    "job finished during the drain"
+                );
+            }
+        }
+    }
+
+    /// Tells the Control Plane that the worker drains (`DrainWorker`), retrying transient
+    /// failures until the worker stops. If the Control Plane refuses it, the pending `LeaseJobs`
+    /// is cut, since the Control Plane would not end it: the worker drains on its own.
+    async fn announce_drain(&self) {
+        let mut backoff = self.retry.backoff();
+        loop {
+            let message = DrainWorkerRequest {
+                worker_id: self.worker_id.clone(),
+            };
+            let mut client = self.client.clone();
+            let call = call(
+                CALL_TIMEOUT,
+                client.drain_worker(request(message, CALL_TIMEOUT)),
+            );
+            let response = tokio::select! {
+                response = call => response,
+                () = self.stop.cancelled() => return,
+            };
+            match response {
+                Ok(_) => {
+                    info!("drain announced to the Control Plane");
+                    return;
+                }
+                Err(status) if is_transient(status.code()) => {
+                    let delay = backoff.next_delay();
+                    warn!(
+                        code = ?status.code(),
+                        message = status.message(),
+                        retry_in = ?delay,
+                        "cannot announce the drain, retrying"
+                    );
+                    if !self.pause(delay, &self.stop).await {
+                        return;
+                    }
+                }
+                Err(status) => {
+                    warn!(
+                        code = ?status.code(),
+                        message = status.message(),
+                        "the Control Plane refused the drain, draining without it"
+                    );
+                    self.cut_leasing.cancel();
+                    return;
+                }
+            }
+        }
     }
 
     fn timings(&self) -> Timings {
@@ -340,7 +530,7 @@ impl Worker {
                         retry_in = ?delay,
                         "cannot register the worker, retrying"
                     );
-                    if !self.pause(delay).await {
+                    if !self.pause(delay, &self.stop).await {
                         return Ok(false);
                     }
                 }
@@ -349,11 +539,13 @@ impl Worker {
         }
     }
 
-    /// Takes jobs while slots are free, until the worker stops.
+    /// Takes jobs while slots are free, until the worker drains or stops. A pending `LeaseJobs`
+    /// goes on when the worker drains: the Control Plane ends it without job, and the jobs it
+    /// brings anyway are executed.
     async fn lease_loop(self: Arc<Self>, attempts: &mut JoinSet<()>) -> Result<(), WorkerError> {
         let result = self.lease_jobs(attempts).await;
         if result.is_err() {
-            self.stop.cancel();
+            self.shut_down();
         }
         result
     }
@@ -363,10 +555,11 @@ impl Worker {
         loop {
             while attempts.try_join_next().is_some() {}
             let first = tokio::select! {
+                biased;
+                () = self.draining.cancelled() => return Ok(()),
                 permit = Arc::clone(&self.slots).acquire_owned() => {
                     permit.map_err(|error| WorkerError::Task(error.to_string()))?
                 }
-                () = self.stop.cancelled() => return Ok(()),
             };
             let mut permits = vec![first];
             while let Ok(permit) = Arc::clone(&self.slots).try_acquire_owned() {
@@ -384,7 +577,7 @@ impl Worker {
             let call = call(timeout, client.lease_jobs(request(message, timeout)));
             let response = tokio::select! {
                 response = call => response,
-                () = self.stop.cancelled() => return Ok(()),
+                () = self.cut_leasing.cancelled() => return Ok(()),
             };
             let received_at = Instant::now();
             match response {
@@ -398,13 +591,18 @@ impl Worker {
                         attempts.spawn(Arc::clone(self).run_attempt(job, received_at, permit));
                     }
                 }
+                Err(_) if self.draining.is_cancelled() => return Ok(()),
                 Err(status) if status.code() == Code::NotFound => {
                     drop(permits);
                     warn!(
                         message = status.message(),
                         "the Control Plane does not know the worker, registering again"
                     );
-                    if !self.register(generation).await? {
+                    let registered = tokio::select! {
+                        registered = self.register(generation) => registered?,
+                        () = self.draining.cancelled() => return Ok(()),
+                    };
+                    if !registered {
                         return Ok(());
                     }
                 }
@@ -417,7 +615,7 @@ impl Worker {
                         retry_in = ?delay,
                         "cannot lease jobs, retrying"
                     );
-                    if !self.pause(delay).await {
+                    if !self.pause(delay, &self.draining).await {
                         return Ok(());
                     }
                 }
@@ -426,11 +624,11 @@ impl Worker {
         }
     }
 
-    /// Sends one grouped heartbeat every interval, until the worker stops.
+    /// Sends one grouped heartbeat every interval, until the worker stops (draining included).
     async fn heartbeat_loop(self: Arc<Self>) -> Result<(), WorkerError> {
         let result = self.send_heartbeats().await;
         if result.is_err() {
-            self.stop.cancel();
+            self.shut_down();
         }
         result
     }
@@ -522,7 +720,8 @@ impl Worker {
         }
     }
 
-    /// Executes a leased attempt and reports its outcome, holding one execution slot.
+    /// Executes a leased attempt and reports its outcome, holding one execution slot. Stopped
+    /// when the worker stops, it gives its job back (`worker_shutdown`).
     async fn run_attempt(
         self: Arc<Self>,
         job: LeasedJob,
@@ -538,7 +737,7 @@ impl Worker {
         );
         async move {
             let _slot = permit;
-            let cancellation = self.stop.child_token();
+            let cancellation = CancellationToken::new();
             let expires_at = received_at + self.timings().lease_duration;
             let deadline = local_deadline(job.deadline, received_at, SystemTime::now());
             let (handler_cancellation, progress) =
@@ -556,6 +755,14 @@ impl Worker {
                 .await
             {
                 Ok(outcome) => self.report(&job, outcome, &cancellation).await,
+                Err(StopReason::Shutdown) => {
+                    warn!("worker stopping, giving the job back");
+                    let error = JobError::retryable(
+                        WORKER_SHUTDOWN,
+                        anyhow!("the worker stopped before the end of the attempt"),
+                    );
+                    self.report(&job, Err(error), &cancellation).await;
+                }
                 Err(reason) => warn!(reason = reason.as_str(), "attempt stopped, outcome dropped"),
             }
             self.leases.remove(&job.lease_id);
@@ -565,7 +772,8 @@ impl Worker {
     }
 
     /// Runs the handler in a task of its own, until it ends or the attempt is stopped (lease
-    /// lost or expired, deadline reached, worker stopping): the handler is then dropped. Once the client cancels
+    /// lost or expired, deadline reached, worker stopping): the handler is then dropped, its
+    /// token cancelled when the worker stops. Once the client cancels
     /// the job, the handler has the cancel grace to return; beyond, it is dropped and the
     /// attempt fails with the retryable code `cancel_grace_exceeded`, reported as cancelled.
     async fn execute(
@@ -627,6 +835,11 @@ impl Worker {
                     task.abort();
                     return Err(self.stop_reason(&job.lease_id));
                 }
+                () = self.stop.cancelled() => {
+                    handler_cancellation.cancel();
+                    task.abort();
+                    return Err(StopReason::Shutdown);
+                }
                 () = sleep_until(expires_at) => {
                     if self.has_expired(&job.lease_id) {
                         // The lease is capped at the deadline: nothing is reported, the Control
@@ -669,7 +882,8 @@ impl Worker {
         }
     }
 
-    /// Reports the outcome of an attempt, retrying transient failures while the lease runs.
+    /// Reports the outcome of an attempt, retrying transient failures while the lease runs and,
+    /// once the worker stops, for at most [`RELEASE_TIMEOUT`].
     async fn report(
         &self,
         job: &LeasedJob,
@@ -682,6 +896,10 @@ impl Worker {
                 () = cancellation.cancelled() => {
                     let reason = self.stop_reason(&job.lease_id);
                     warn!(reason = reason.as_str(), "outcome dropped");
+                    return;
+                }
+                () = self.release_over() => {
+                    warn!("the worker stopped before the result was ready, outcome dropped");
                     return;
                 }
             },
@@ -725,6 +943,10 @@ impl Worker {
                     warn!(reason = reason.as_str(), "outcome dropped");
                     return;
                 }
+                () = self.release_over() => {
+                    warn!("the worker stopped before the outcome was reported, outcome dropped");
+                    return;
+                }
             };
             match response {
                 Ok(()) => {
@@ -754,6 +976,7 @@ impl Worker {
                         () = sleep(delay) => {}
                         () = sleep_until(expires_at) => {}
                         () = cancellation.cancelled() => {}
+                        () = self.release_over() => {}
                     }
                 }
                 Err(status) => {
@@ -870,11 +1093,11 @@ impl Worker {
             .unwrap_or(StopReason::Shutdown)
     }
 
-    /// Waits `delay`; `false` if the worker stops first.
-    async fn pause(&self, delay: Duration) -> bool {
+    /// Waits `delay`; `false` if `until` is cancelled first.
+    async fn pause(&self, delay: Duration, until: &CancellationToken) -> bool {
         tokio::select! {
             () = sleep(delay) => true,
-            () = self.stop.cancelled() => false,
+            () = until.cancelled() => false,
         }
     }
 }
@@ -976,30 +1199,54 @@ fn positive_duration(duration: Option<&prost_types::Duration>) -> Option<Duratio
     Some(Duration::new(seconds, nanos)).filter(|duration| !duration.is_zero())
 }
 
-/// Completes on Ctrl+C, or SIGTERM on Unix.
-#[cfg(unix)]
-fn shutdown_signal() -> std::io::Result<impl Future<Output = ()>> {
-    use tokio::signal::unix::{SignalKind, signal};
+/// The shutdown signals of the process: Ctrl+C (SIGINT), and SIGTERM on Unix.
+struct Signals {
+    #[cfg(unix)]
+    interrupt: tokio::signal::unix::Signal,
+    #[cfg(unix)]
+    terminate: tokio::signal::unix::Signal,
+    #[cfg(windows)]
+    ctrl_c: tokio::signal::windows::CtrlC,
+}
 
-    let mut terminate = signal(SignalKind::terminate())?;
-    Ok(async move {
-        tokio::select! {
-            () = ctrl_c() => {}
-            _ = terminate.recv() => {}
+impl Signals {
+    #[cfg(unix)]
+    fn listen() -> std::io::Result<Self> {
+        use tokio::signal::unix::{SignalKind, signal};
+
+        Ok(Self {
+            interrupt: signal(SignalKind::interrupt())?,
+            terminate: signal(SignalKind::terminate())?,
+        })
+    }
+
+    #[cfg(windows)]
+    fn listen() -> std::io::Result<Self> {
+        Ok(Self {
+            ctrl_c: tokio::signal::windows::ctrl_c()?,
+        })
+    }
+
+    /// Completes at the next signal; never if they can no longer be received.
+    #[cfg(unix)]
+    async fn recv(&mut self) {
+        let received = tokio::select! {
+            received = self.interrupt.recv() => received,
+            received = self.terminate.recv() => received,
+        };
+        if received.is_none() {
+            error!("cannot listen for shutdown signals any more");
+            std::future::pending::<()>().await;
         }
-    })
-}
+    }
 
-/// Completes on Ctrl+C.
-#[cfg(not(unix))]
-fn shutdown_signal() -> std::io::Result<impl Future<Output = ()>> {
-    Ok(ctrl_c())
-}
-
-async fn ctrl_c() {
-    if let Err(error) = tokio::signal::ctrl_c().await {
-        error!(%error, "cannot listen for Ctrl+C");
-        std::future::pending::<()>().await;
+    /// Completes at the next signal; never if they can no longer be received.
+    #[cfg(windows)]
+    async fn recv(&mut self) {
+        if self.ctrl_c.recv().await.is_none() {
+            error!("cannot listen for Ctrl+C any more");
+            std::future::pending::<()>().await;
+        }
     }
 }
 

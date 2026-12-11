@@ -445,7 +445,7 @@ async fn a_lease_that_expires_while_the_control_plane_is_unreachable_cancels_its
 }
 
 #[tokio::test]
-async fn shutdown_cancels_the_attempts_in_progress_and_deregisters() {
+async fn a_zero_shutdown_grace_gives_the_attempts_in_progress_back_at_once_and_deregisters() {
     let fake = FakeControlPlane::start().await;
     let Endless {
         handler: endless,
@@ -453,8 +453,11 @@ async fn shutdown_cancels_the_attempts_in_progress_and_deregisters() {
         started,
         cancelled,
     } = endless("demo.endless");
-    let worker = RunningWorker::start(fake.worker("worker-l", 2).handler(endless));
-    fake.enqueue("demo.endless", json!({}));
+    let config = fake
+        .config("worker-l", 2)
+        .with_shutdown_grace(Duration::ZERO);
+    let worker = RunningWorker::start(FakeControlPlane::builder(config).handler(endless));
+    let job_id = fake.enqueue("demo.endless", json!({}));
     eventually("the handler to start", || {
         started.load(Ordering::SeqCst).then_some(())
     })
@@ -471,7 +474,10 @@ async fn shutdown_cancels_the_attempts_in_progress_and_deregisters() {
     .await;
     let state = fake.state();
     assert_eq!(state.deregistrations, vec!["worker-l".to_owned()]);
-    assert_eq!(state.outcomes(), 0);
+    assert!(matches!(
+        state.outcome_of(&job_id),
+        Some(Outcome::Failed { kind: FailureKind::Retryable, code, .. }) if code == "worker_shutdown"
+    ));
 }
 
 #[tokio::test]
