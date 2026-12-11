@@ -1,0 +1,367 @@
+//! Worker configuration, read from the environment (execution-plane.md §6).
+
+use std::num::NonZeroU32;
+use std::path::PathBuf;
+
+/// URL of the Control Plane, `https://` only (ADR-0013).
+pub const CONTROL_PLANE_URL_VAR: &str = "FORGE_CONTROL_PLANE_URL";
+/// Path of a PEM certificate trusted in addition to the system roots.
+pub const CONTROL_PLANE_CA_CERT_VAR: &str = "FORGE_CONTROL_PLANE_CA_CERT";
+/// Stable worker identifier; defaults to `{hostname}-{pid}`.
+pub const WORKER_ID_VAR: &str = "FORGE_WORKER_ID";
+/// Number of jobs executed at the same time; defaults to the number of CPUs.
+pub const WORKER_CONCURRENCY_VAR: &str = "FORGE_WORKER_CONCURRENCY";
+
+/// Longest worker identifier accepted by the Control Plane.
+const MAX_WORKER_ID_LENGTH: usize = 128;
+
+/// How a worker reaches the Control Plane and how much work it takes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkerConfig {
+    control_plane_url: String,
+    ca_certificate_pem: Option<Vec<u8>>,
+    worker_id: String,
+    concurrency: NonZeroU32,
+}
+
+impl WorkerConfig {
+    /// A configuration for the Control Plane at `control_plane_url` (`https://host:port`),
+    /// with the default worker identifier and concurrency.
+    pub fn new(control_plane_url: impl Into<String>) -> Result<Self, ConfigError> {
+        Ok(Self {
+            control_plane_url: parse_url(control_plane_url.into())?,
+            ca_certificate_pem: None,
+            worker_id: default_worker_id(),
+            concurrency: default_concurrency(),
+        })
+    }
+
+    /// Reads the configuration from the `FORGE_*` environment variables (an empty variable
+    /// counts as absent).
+    pub fn from_env() -> Result<Self, ConfigError> {
+        Self::from_lookup(|name| std::env::var(name).ok())
+    }
+
+    /// Reads the configuration through `lookup`, which returns the value of a variable.
+    pub(crate) fn from_lookup(
+        lookup: impl Fn(&str) -> Option<String>,
+    ) -> Result<Self, ConfigError> {
+        let read = |name: &str| lookup(name).filter(|value| !value.is_empty());
+
+        let url = read(CONTROL_PLANE_URL_VAR).ok_or(ConfigError::Missing {
+            variable: CONTROL_PLANE_URL_VAR,
+        })?;
+        let mut config = Self::new(url)?;
+        if let Some(path) = read(CONTROL_PLANE_CA_CERT_VAR) {
+            let path = PathBuf::from(path);
+            let pem = std::fs::read(&path)
+                .map_err(|source| ConfigError::UnreadableCaCertificate { path, source })?;
+            config = config.with_ca_certificate_pem(pem);
+        }
+        if let Some(worker_id) = read(WORKER_ID_VAR) {
+            config = config.with_worker_id(worker_id)?;
+        }
+        if let Some(concurrency) = read(WORKER_CONCURRENCY_VAR) {
+            let concurrency =
+                concurrency
+                    .trim()
+                    .parse::<NonZeroU32>()
+                    .map_err(|_| ConfigError::Invalid {
+                        variable: WORKER_CONCURRENCY_VAR,
+                        reason: format!("'{concurrency}' is not a whole number of at least 1"),
+                    })?;
+            config = config.with_concurrency(concurrency);
+        }
+        Ok(config)
+    }
+
+    /// Trusts this PEM certificate (development certificate, internal PKI) in addition to
+    /// the system roots.
+    #[must_use]
+    pub fn with_ca_certificate_pem(mut self, pem: impl Into<Vec<u8>>) -> Self {
+        self.ca_certificate_pem = Some(pem.into());
+        self
+    }
+
+    /// Sets the worker identifier: 1 to 128 printable ASCII characters, not only spaces.
+    pub fn with_worker_id(mut self, worker_id: impl Into<String>) -> Result<Self, ConfigError> {
+        let worker_id = worker_id.into();
+        let printable = worker_id.chars().all(|c| matches!(c, ' '..='~'));
+        if worker_id.trim().is_empty() || worker_id.len() > MAX_WORKER_ID_LENGTH || !printable {
+            return Err(ConfigError::Invalid {
+                variable: WORKER_ID_VAR,
+                reason: format!(
+                    "'{worker_id}' must have 1 to {MAX_WORKER_ID_LENGTH} printable ASCII characters, not only spaces"
+                ),
+            });
+        }
+        self.worker_id = worker_id;
+        Ok(self)
+    }
+
+    /// Sets the number of jobs executed at the same time.
+    #[must_use]
+    pub fn with_concurrency(mut self, concurrency: NonZeroU32) -> Self {
+        self.concurrency = concurrency;
+        self
+    }
+
+    /// URL of the Control Plane, without trailing `/`.
+    pub fn control_plane_url(&self) -> &str {
+        &self.control_plane_url
+    }
+
+    /// PEM certificate trusted in addition to the system roots, if any.
+    pub fn ca_certificate_pem(&self) -> Option<&[u8]> {
+        self.ca_certificate_pem.as_deref()
+    }
+
+    /// Worker identifier sent to the Control Plane.
+    pub fn worker_id(&self) -> &str {
+        &self.worker_id
+    }
+
+    /// Number of jobs executed at the same time.
+    pub fn concurrency(&self) -> NonZeroU32 {
+        self.concurrency
+    }
+}
+
+/// An invalid or incomplete worker configuration.
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    /// A required variable is absent.
+    #[error("{variable} must be set")]
+    Missing {
+        /// Name of the variable.
+        variable: &'static str,
+    },
+    /// A variable has an invalid value.
+    #[error("{variable} is invalid: {reason}")]
+    Invalid {
+        /// Name of the variable.
+        variable: &'static str,
+        /// What is wrong with the value.
+        reason: String,
+    },
+    /// The certificate file named by `FORGE_CONTROL_PLANE_CA_CERT` cannot be read.
+    #[error("cannot read the certificate {path}")]
+    UnreadableCaCertificate {
+        /// Path of the file.
+        path: PathBuf,
+        /// Cause of the failure.
+        #[source]
+        source: std::io::Error,
+    },
+    /// The trusted certificate is not a valid PEM certificate.
+    #[error("the Control Plane CA certificate is invalid: {reason}")]
+    InvalidCaCertificate {
+        /// What is wrong with the certificate.
+        reason: String,
+    },
+}
+
+/// Checks that `url` is an absolute `https://` URL with a host (ADR-0013) and removes its
+/// trailing `/`.
+fn parse_url(url: String) -> Result<String, ConfigError> {
+    let invalid = |reason: &str| ConfigError::Invalid {
+        variable: CONTROL_PLANE_URL_VAR,
+        reason: format!("'{url}' {reason}"),
+    };
+    let uri: tonic::codegen::http::Uri = url.parse().map_err(|_| invalid("is not a valid URL"))?;
+    if uri.scheme_str() != Some("https") {
+        return Err(invalid(
+            "must be an https:// URL: the Control Plane only serves TLS (ADR-0013)",
+        ));
+    }
+    if uri.host().is_none_or(str::is_empty) {
+        return Err(invalid("has no host"));
+    }
+    if !matches!(uri.path(), "" | "/") || uri.query().is_some() {
+        return Err(invalid("must not have a path or a query"));
+    }
+    Ok(url.trim_end_matches('/').to_owned())
+}
+
+/// `{hostname}-{pid}`, reduced to what the Control Plane accepts: printable ASCII, at most
+/// 128 characters.
+fn default_worker_id() -> String {
+    let hostname = gethostname::gethostname().to_string_lossy().into_owned();
+    let hostname = if hostname.trim().is_empty() {
+        "worker".to_owned()
+    } else {
+        hostname
+    };
+    let suffix = format!("-{}", std::process::id());
+    let hostname: String = hostname
+        .chars()
+        .map(|c| if matches!(c, '!'..='~') { c } else { '-' })
+        .take(MAX_WORKER_ID_LENGTH - suffix.len())
+        .collect();
+    format!("{hostname}{suffix}")
+}
+
+/// Number of CPUs available to the process, at least 1.
+fn default_concurrency() -> NonZeroU32 {
+    std::thread::available_parallelism()
+        .ok()
+        .and_then(|count| u32::try_from(count.get()).ok())
+        .and_then(NonZeroU32::new)
+        .unwrap_or(NonZeroU32::MIN)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use super::*;
+
+    fn lookup(vars: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+        let vars: HashMap<String, String> = vars
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect();
+        move |name| vars.get(name).cloned()
+    }
+
+    #[test]
+    fn reads_every_variable() {
+        let config = WorkerConfig::from_lookup(lookup(&[
+            (CONTROL_PLANE_URL_VAR, "https://forge.example:7080/"),
+            (WORKER_ID_VAR, "csv-1"),
+            (WORKER_CONCURRENCY_VAR, "4"),
+        ]))
+        .unwrap();
+
+        assert_eq!(config.control_plane_url(), "https://forge.example:7080");
+        assert_eq!(config.worker_id(), "csv-1");
+        assert_eq!(config.concurrency().get(), 4);
+        assert_eq!(config.ca_certificate_pem(), None);
+    }
+
+    #[test]
+    fn defaults_the_worker_id_and_the_concurrency() {
+        let config =
+            WorkerConfig::from_lookup(lookup(&[(CONTROL_PLANE_URL_VAR, "https://localhost:7080")]))
+                .unwrap();
+
+        let suffix = format!("-{}", std::process::id());
+        assert!(
+            config.worker_id().ends_with(&suffix),
+            "{}",
+            config.worker_id()
+        );
+        assert!(config.worker_id().len() <= MAX_WORKER_ID_LENGTH);
+        assert!(config.worker_id().chars().all(|c| matches!(c, '!'..='~')));
+        assert!(config.concurrency().get() >= 1);
+    }
+
+    #[test]
+    fn empty_variables_count_as_absent() {
+        let config = WorkerConfig::from_lookup(lookup(&[
+            (CONTROL_PLANE_URL_VAR, "https://localhost:7080"),
+            (WORKER_ID_VAR, ""),
+            (WORKER_CONCURRENCY_VAR, ""),
+            (CONTROL_PLANE_CA_CERT_VAR, ""),
+        ]))
+        .unwrap();
+
+        assert!(!config.worker_id().is_empty());
+        assert_eq!(config.ca_certificate_pem(), None);
+    }
+
+    #[test]
+    fn requires_the_control_plane_url() {
+        let error = WorkerConfig::from_lookup(lookup(&[])).unwrap_err();
+
+        assert!(matches!(
+            error,
+            ConfigError::Missing {
+                variable: CONTROL_PLANE_URL_VAR
+            }
+        ));
+    }
+
+    #[test]
+    fn refuses_urls_that_are_not_plain_https_origins() {
+        for url in [
+            "http://localhost:7080",
+            "localhost:7080",
+            "not a url",
+            "https://localhost:7080/api",
+            "https://localhost:7080?x=1",
+        ] {
+            let error = WorkerConfig::new(url).unwrap_err();
+            assert!(
+                matches!(
+                    error,
+                    ConfigError::Invalid {
+                        variable: CONTROL_PLANE_URL_VAR,
+                        ..
+                    }
+                ),
+                "{url}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn refuses_invalid_worker_ids() {
+        let too_long = "w".repeat(MAX_WORKER_ID_LENGTH + 1);
+        for worker_id in ["   ", "café", "tab\there", too_long.as_str()] {
+            let error = WorkerConfig::new("https://localhost:7080")
+                .unwrap()
+                .with_worker_id(worker_id)
+                .unwrap_err();
+            assert!(
+                matches!(
+                    error,
+                    ConfigError::Invalid {
+                        variable: WORKER_ID_VAR,
+                        ..
+                    }
+                ),
+                "{worker_id}"
+            );
+        }
+        let longest = "w".repeat(MAX_WORKER_ID_LENGTH);
+        assert!(
+            WorkerConfig::new("https://localhost:7080")
+                .unwrap()
+                .with_worker_id(longest)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn refuses_a_concurrency_below_one_or_not_a_number() {
+        for concurrency in ["0", "-1", "two"] {
+            let error = WorkerConfig::from_lookup(lookup(&[
+                (CONTROL_PLANE_URL_VAR, "https://localhost:7080"),
+                (WORKER_CONCURRENCY_VAR, concurrency),
+            ]))
+            .unwrap_err();
+            assert!(
+                matches!(
+                    error,
+                    ConfigError::Invalid {
+                        variable: WORKER_CONCURRENCY_VAR,
+                        ..
+                    }
+                ),
+                "{concurrency}"
+            );
+        }
+    }
+
+    #[test]
+    fn reports_an_unreadable_ca_certificate() {
+        let error = WorkerConfig::from_lookup(lookup(&[
+            (CONTROL_PLANE_URL_VAR, "https://localhost:7080"),
+            (CONTROL_PLANE_CA_CERT_VAR, "does/not/exist.pem"),
+        ]))
+        .unwrap_err();
+
+        assert!(matches!(error, ConfigError::UnreadableCaCertificate { .. }));
+    }
+}

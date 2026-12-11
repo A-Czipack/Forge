@@ -10,6 +10,27 @@ publish = false
 
 [workspace.dependencies]
 anyhow = "1"
+async-trait = "0.1"
+axum = { version = "0.8", default-features = false, features = ["http2", "tokio"] }
+bytes = "1"
+csv = "1.4"
+fastrand = "2"
+forge-proto = { path = "crates/forge-proto" }
+forge-worker-sdk = { path = "crates/forge-worker-sdk" }
+futures-util = { version = "0.3", default-features = false }
+gethostname = "1"
+# Resident memory of the test process, sampled by the memory test of forge-worker-csv.
+memory-stats = "1"
+rcgen = "0.14"
+# HTTP client of the artifact API. TLS comes from a rustls configuration built by the SDK
+# (ring provider, like tonic), hence no provider here.
+reqwest = { version = "0.13", default-features = false, features = ["http2", "stream", "rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls-native-certs = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio-util = { version = "0.7", features = ["io"] }
 prost = "0.14"
 prost-types = "0.14"
 protox = "0.10"
@@ -33,3 +54,11 @@ dbg_macro = "warn"
 todo = "warn"
 print_stdout = "warn"
 print_stderr = "warn"
+
+# The CSV parser runs over a 1 GB file in the memory test of forge-worker-csv: optimised even
+# in debug builds, so that `cargo test` stays fast.
+[profile.dev.package.csv]
+opt-level = 3
+
+[profile.dev.package.csv-core]
+opt-level = 3

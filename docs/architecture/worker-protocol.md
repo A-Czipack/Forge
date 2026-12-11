@@ -92,6 +92,33 @@ enum FailureKind {
 message FailJobResponse {}
 ```
 
+### 2.1 Enregistrement (F009)
+
+- `RegisterWorker` crée le worker ou, pour un `worker_id` déjà connu (redémarrage), remplace ses capacités, `max_concurrency`, `version` et `labels`. Dans les deux cas le worker passe `Online`, et `registered_at` comme `last_heartbeat_at` prennent l'instant de l'enregistrement. La réponse porte `lease_duration` et `heartbeat_interval` (configuration du Control Plane) , et `unknown_job_types` les types déclarés absents du catalogue du Control Plane (F014), dans l'ordre de déclaration et sans doublon. Ces types ne bloquent pas l'enregistrement : aucun job ne peut en être soumis, le worker journalise un avertissement et démarre.
+- Règles, toutes signalées ensemble en `INVALID_ARGUMENT` (détail `champ: message; …`) : `worker_id` de 1 à 128 caractères ASCII imprimables, pas uniquement des espaces ; au moins un `job_types`, chacun au format `domaine.action[.vN]` (doublons fusionnés, ordre de déclaration conservé) ; `max_concurrency` ≥ 1 ; `labels` aux bornes des labels de job (≤ 20, clé de 1 à 63 caractères, valeur ≤ 256). `version` est libre, vide permise.
+- `DeregisterWorker` passe le worker `Offline` sans libérer ses baux : ils expirent (F016). Le rejouer réussit ; un `worker_id` jamais enregistré ⇒ `NOT_FOUND`, un `worker_id` invalide ⇒ `INVALID_ARGUMENT`.
+
+### 2.2 Prise de bail (F010)
+
+- `LeaseJobs` attribue au worker au plus `max_jobs` jobs `Queued` de ses types déclarés, plafonné sans erreur à son `max_concurrency`, du plus prioritaire au plus anciennement disponible. Chaque job reçu est `Running` sous un nouveau bail : `lease_id` (UUIDv7, jeton de fencing), `attempt` (rang de la tentative, à partir de 1), `lease_expires_at` (début de la tentative + `lease_duration`), `deadline` (début de la tentative + timeout du job ; absent si le job n'a pas de timeout), `payload` (l'objet JSON soumis ; les nombres d'un `Struct` sont des doubles, un entier au-delà de 2⁵³ perd sa précision) ; `trace_context` reste vide jusqu'à F024.
+- Sans job disponible, l'appel attend jusqu'à `wait_timeout`, plafonné à 20 s, puis renvoie une liste vide ; `wait_timeout` absent ou nul : réponse immédiate. Un job soumis pendant l'attente est remis en moins de 500 ms.
+- Erreurs : `worker_id` jamais enregistré ou worker `Offline` (désenregistré) ⇒ `NOT_FOUND` (se réenregistrer) ; `worker_id` invalide, `max_jobs = 0`, `wait_timeout` négatif ou mal formé ⇒ `INVALID_ARGUMENT` (toutes les règles ensemble, comme `RegisterWorker`).
+- Un appel annulé (deadline) se termine aussitôt côté serveur ; il est sans effet s'il n'avait encore pris aucun job, sinon les jobs pris expirent avec leur bail (F016). Garder une deadline d'appel supérieure à `wait_timeout`.
+
+### 2.3 Heartbeat (F011)
+
+- Un seul `Heartbeat` par worker pour tous ses baux, toutes les `heartbeat_interval`. Chaque bail encore détenu (bail courant et non expiré d'un job `Running`, accordé à ce worker) est prolongé jusqu'à l'instant du heartbeat + `lease_duration` (jamais raccourci) ; `extended_until` porte cette échéance, absent si aucun bail n'est prolongé (liste vide comprise).
+- `lost` liste, tels qu'envoyés et dans l'ordre de la requête (doublons fusionnés), les `lease_id` mal formés, inconnus, expirés, d'une tentative terminée ou détenus par un autre worker : le worker abandonne le travail et son résultat. Aucun n'est prolongé.
+- Le heartbeat met à jour `last_heartbeat_at` du worker, même sans bail. `cancel_requested` reste vide jusqu'à l'annulation (F019) ; `progress` et `message` sont ignorés jusqu'à F021.
+- Erreurs : `worker_id` jamais enregistré ou worker `Offline` ⇒ `NOT_FOUND` (aucun bail prolongé, se réenregistrer) ; `worker_id` invalide ⇒ `INVALID_ARGUMENT`.
+
+### 2.4 Issue d'une tentative (F011)
+
+- `CompleteJob` sous le bail courant et non expiré : job et tentative `Succeeded`, `result` enregistré (absent ⇒ objet vide `{}`). Le résultat est plafonné à 1 Mio (JSON UTF-8 compact) : au-delà, le worker le dépose en artefact et renvoie sa référence `artifact://…` ([ADR-0009](../adr/0009-donnees-volumineuses-par-reference.md)). Les nombres NaN et infinis d'un `Struct` sont enregistrés comme les chaînes `"NaN"`, `"Infinity"`, `"-Infinity"`.
+- `FailJob` sous le bail courant et non expiré : la tentative prend l'issue `kind` et l'erreur (`error_code`, `error_message`), qui devient la dernière erreur du job. `RETRYABLE` ⇒ job remis en file aussitôt (`available_at` = maintenant, backoff en F017) s'il reste des tentatives, sinon `Failed` ; `FATAL` ⇒ `Failed` ; `CANCELLED` n'est accepté qu'après une demande d'annulation (F019), sinon `FAILED_PRECONDITION`. Le message est tronqué à 4 096 caractères.
+- Validation (`INVALID_ARGUMENT`, toutes les règles ensemble, job inchangé) : `lease_id` qui n'est pas un UUID (`xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`), `result` de plus de 1 Mio ou contenant une valeur sans type, `kind` absent ou inconnu, `error_code` vide ou de plus de 128 caractères.
+- Fencing et idempotence : voir §3. Rejouer le même appel sous le même `lease_id` avec la même issue réussit sans nouvelle transition (le résultat et l'erreur enregistrés la première fois sont conservés) ; une autre issue sous ce bail, un bail expiré, obsolète ou inconnu ⇒ `FAILED_PRECONDITION`, job inchangé.
+
 ## 3. Codes d'erreur
 
 | Situation | Code gRPC | Réaction du worker |

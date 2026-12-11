@@ -3,8 +3,8 @@
 | Terme | Définition |
 |---|---|
 | **Job** | Unité de travail soumise par une application cliente (« tâche » en français). Possède un identifiant, un `JobType`, un payload, un statut et éventuellement un résultat. Nommé `Job` dans le code pour éviter la collision avec `System.Threading.Tasks.Task`. |
-| **JobType** | Nom stable et versionnable du traitement demandé, au format `domaine.action` (ex. `csv.transform`). Détermine quels workers peuvent exécuter le job. |
-| **Payload** | Paramètres d'entrée du job, en JSON, de taille limitée (1 Mio). Les données volumineuses sont passées par référence (`artifact://…`). |
+| **JobType** | Nom stable et versionnable du traitement demandé, au format `domaine.action[.vN]` en minuscules (ex. `csv.transform`, `csv.transform.v2`). Détermine quels workers peuvent exécuter le job. Seuls les types du **catalogue** (configuration du Control Plane : tentatives, timeout par défaut, taille de payload) sont acceptés à la soumission. |
+| **Payload** | Paramètres d'entrée du job, en JSON, de taille limitée par son `JobType` (1 Mio au plus). Les données volumineuses sont passées par référence (`artifact://…`). |
 | **Résultat** | Sortie d'un job réussi, en JSON, de taille limitée ; peut référencer des artefacts produits. |
 | **Artefact** | Fichier stocké par Forge (entrée ou sortie d'un job), identifié par une URI `artifact://{id}`. |
 | **Attempt** (tentative) | Une exécution d'un job par un worker. Un job a 1..N tentatives (retries, reprise après panne). |

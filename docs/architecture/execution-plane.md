@@ -8,8 +8,8 @@ Exécuter les jobs. L'Execution Plane est une flotte de **workers spécialisés*
 
 | Crate | Type | Contenu |
 |---|---|---|
-| `forge-proto` | lib | Client gRPC généré au build par `tonic-prost-build`/`prost` depuis `contracts/proto` (compilés par `protox`, sans `protoc`). Aucun code écrit à la main hormis l'arborescence de modules. |
-| `forge-worker-sdk` | lib | Runtime : enregistrement, boucle de bail, pool de concurrence, heartbeat, annulation, arrêt gracieux, client artefacts, télémétrie. Trait `JobHandler`. |
+| `forge-proto` | lib | Client gRPC généré au build par `tonic-prost-build`/`prost` depuis `contracts/proto` (compilés par `protox`, sans `protoc`). Aucun code écrit à la main hormis l'arborescence de modules. La feature `server` génère aussi le serveur, uniquement pour le faux Control Plane des tests. |
+| `forge-worker-sdk` | lib | Runtime : enregistrement, boucle de bail, pool de concurrence, heartbeat, annulation, arrêt, client artefacts (`reqwest`), logs. Trait `JobHandler`. |
 | `forge-worker-csv` | bin | Worker spécialisé exposant le handler `csv.transform`. |
 
 Workers futurs (post-MVP) : `forge-worker-sql`, `forge-worker-http`… sur le même modèle.
@@ -29,13 +29,20 @@ pub trait JobHandler: Send + Sync + 'static {
 
 pub enum JobError {
     /// Erreur transitoire : le Control Plane pourra réessayer.
-    Retryable(anyhow::Error),
+    Retryable { code: Cow<'static, str>, source: anyhow::Error },
     /// Erreur définitive (payload invalide, donnée corrompue…) : pas de retry.
-    Fatal(anyhow::Error),
+    Fatal { code: Cow<'static, str>, source: anyhow::Error },
 }
+// Construction : JobError::retryable("network_error", err), JobError::fatal("invalid_payload", err).
 ```
 
-`JobContext` fournit : `job_id`, `attempt`, jeton d'annulation, client d'artefacts (lecture/écriture en flux), rapport de progression, span `tracing` relié à la trace d'origine.
+Le code (`error_code` de `FailJob`, 1 à 128 caractères) est obligatoire ; le message envoyé est la chaîne complète des causes (`{:#}` d'`anyhow`). Un code vide devient `unspecified`, un code trop long est tronqué.
+
+`JobContext` fournit : `job_id`, `job_type`, `attempt`, `lease_id`, jeton d'annulation (`CancellationToken`), client d'artefacts (lecture/écriture en flux). Le handler s'exécute dans un span `tracing` `job` portant `job_id`, `job_type`, `attempt` et `lease_id`. Viendront : rapport de progression (F021), span relié à la trace d'origine (F024).
+
+Résultat du handler : un objet JSON (`null` vaut `{}`) ; toute autre valeur est un bug du handler, signalé en `FailJob FATAL invalid_result`. Un résultat de plus de 1 Mio (JSON UTF-8 compact, mesuré comme le Control Plane) est téléversé en artefact (`application/json`, nom `result.json`) et remplacé par `{ "resultArtifact": "artifact://…" }` ([ADR-0009](../adr/0009-donnees-volumineuses-par-reference.md)) ; un échec du téléversement fait échouer la tentative (`result_upload_failed`, réessayable selon la cause).
+
+Payload : le `Struct` reçu ne contient que des doubles ; le SDK rend les nombres entiers jusqu'à 2⁵³ en entiers JSON (lisibles comme `u32`, `i64`…), NaN et infinis en chaînes `"NaN"`, `"Infinity"`, `"-Infinity"`.
 
 Démarrage d'un worker :
 
@@ -43,11 +50,15 @@ Démarrage d'un worker :
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     WorkerBuilder::from_env()?          // FORGE_CONTROL_PLANE_URL, FORGE_WORKER_CONCURRENCY…
+        .version(env!("CARGO_PKG_VERSION"))
         .handler(CsvTransformHandler::default())
         .run_until_shutdown()            // SIGINT/SIGTERM (Ctrl+C sous Windows)
-        .await
+        .await?;
+    Ok(())
 }
 ```
+
+Client d'artefacts (`ctx.artifacts()`, en flux HTTP sur `/api/v1/artifacts`, même URL et mêmes certificats que le gRPC) : `open_read("artifact://{id}")` renvoie un `AsyncRead` ; `create(content_type, file_name)` renvoie un `AsyncWrite` dont `finish()` rend l'`Artifact` créé (`id`, `uri`, `size_bytes`, `sha256`, `content_type`). Le client d'un `JobContext` envoie l'en-tête `X-Forge-Job-Id` avec chaque artefact qu'il crée (sorties du handler, `result.json`) : le Control Plane le relie au job (`artifacts.produced_by_job_id`, F013). Un écrivain abandonné sans `finish()` coupe le téléversement : aucun artefact n'est créé. `ArtifactError::is_retryable()` distingue l'artefact introuvable ou la requête refusée (définitifs) des pannes réseau, `5xx`, `408` et `429` (transitoires).
 
 ## 4. Boucle d'exécution du SDK
 
@@ -68,22 +79,26 @@ flowchart TD
 
 Règles du SDK :
 
-- **Concurrence bornée** par un sémaphore (`FORGE_WORKER_CONCURRENCY`, défaut = nombre de CPU).
-- **Un seul heartbeat groupé** par worker pour tous ses baux.
-- Si un heartbeat signale un bail perdu (inconnu, expiré), le handler correspondant est annulé et son résultat abandonné.
-- **Reconnexion** au Control Plane avec backoff exponentiel ; les jobs en cours continuent tant que leur bail n'est pas expiré.
-- **Arrêt gracieux** : on cesse de prendre des baux, on laisse finir les jobs en cours pendant `FORGE_SHUTDOWN_GRACE` (défaut 30 s), puis on annule le reste (ils seront repris ailleurs après expiration du bail).
-- Une panique dans un handler est capturée et convertie en `JobError::Retryable`.
+- **Concurrence bornée** par un sémaphore (`FORGE_WORKER_CONCURRENCY`, défaut = nombre de CPU) : `LeaseJobs` demande autant de jobs que de slots libres (long poll de 20 s, le plafond du Control Plane), et seulement quand au moins un slot est libre.
+- **Un seul heartbeat groupé** par worker pour tous ses baux, toutes les `heartbeat_interval` reçues à l'enregistrement, même sans bail.
+- Si un heartbeat signale un bail perdu (`lost`), le handler correspondant est annulé et son résultat abandonné : son jeton d'annulation est annulé et sa tâche interrompue (la future est abandonnée à son prochain `.await`), le slot est libéré.
+- **Expiration locale** : le SDK estime l'échéance de chaque bail sur l'horloge monotone (réception du bail, puis envoi de chaque heartbeat qui le prolonge, plus `lease_duration` : jamais plus tard que l'échéance du Control Plane). Un bail échu sans prolongation, Control Plane injoignable, annule son handler de la même façon.
+- **Retentatives** avec backoff exponentiel (200 ms doublés jusqu'à 10 s, gigue entre la moitié et la totalité du délai) sur les pannes transitoires : `UNAVAILABLE`, `DEADLINE_EXCEEDED`, `CANCELLED`, `UNKNOWN` (exception du Control Plane), `INTERNAL`, `RESOURCE_EXHAUSTED`, `ABORTED`. `RegisterWorker` et `LeaseJobs` réessaient indéfiniment, au démarrage comme en cours de route ; `CompleteJob`/`FailJob` tant que le bail court ; un heartbeat manqué est refait à l'intervalle suivant. Le canal gRPC se reconnecte de lui-même (pings HTTP/2 toutes les 10 s pour détecter une connexion morte).
+- `NOT_FOUND` sur `LeaseJobs` ou `Heartbeat` (worker inconnu ou `Offline`) ⇒ nouvel enregistrement, une seule fois même si les deux le constatent ; les baux en cours sont gardés et prolongés par le heartbeat suivant.
+- `FAILED_PRECONDITION` sur `CompleteJob`/`FailJob` ⇒ résultat abandonné sans retentative. Tout autre code définitif arrête le worker en erreur (`WorkerError::Rejected`) pour `RegisterWorker`, `LeaseJobs` et `Heartbeat` ([worker-protocol.md §3](worker-protocol.md#3-codes-derreur)) ; pour `CompleteJob`/`FailJob`, il est journalisé et le résultat abandonné.
+- **Arrêt** (`run_until_shutdown`) : jusqu'au drain de F022, l'arrêt est immédiat : on cesse de prendre des baux, on annule les jobs en cours et abandonne leur résultat (ils seront repris ailleurs après expiration du bail, F016), puis `DeregisterWorker`. F022 ajoutera l'attente des jobs en cours pendant `FORGE_SHUTDOWN_GRACE`.
+- Une panique dans un handler est capturée et convertie en `JobError::Retryable` de code `handler_panicked` ; un job d'un type sans handler échoue en `FATAL unsupported_job_type`.
+- `cancel_requested` est ignoré jusqu'à l'annulation (F019).
 
 ## 5. Worker CSV (`csv.transform`)
 
-Traite un fichier CSV en flux (crate `csv`), sans le charger en mémoire.
+Traite un fichier CSV en flux (crate `csv`), sans le charger en mémoire : l'artefact d'entrée est lu enregistrement par enregistrement et la sortie téléversée au fur et à mesure dans un nouvel artefact. Le parseur étant synchrone, la transformation tourne dans `spawn_blocking`, les artefacts lui étant passés par `SyncIoBridge` ; elle vérifie le jeton d'annulation toutes les 1 024 lignes. Mémoire mesurée : ~23 Mo de pic résident pour un fichier de 1 Go (test `memory`).
 
 Payload :
 
 ```json
 {
-  "input": "artifact://01JF3Q8Z…",
+  "input": "artifact://01a26039-0f03-7177-b170-d9abf7b1041d",
   "format":  { "delimiter": ",", "hasHeader": true, "encoding": "utf-8" },
   "operations": [
     { "op": "select", "columns": ["id", "name", "country"] },
@@ -97,18 +112,46 @@ Payload :
 Résultat :
 
 ```json
-{ "output": "artifact://01JF3R2K…", "rowsIn": 120000, "rowsOut": 18342 }
+{ "output": "artifact://01a2603b-5c1e-7a40-9d2f-3b8e0c6f1a27", "rowsIn": 120000, "rowsOut": 18342 }
 ```
 
-Les opérations exactes du MVP sont fixées dans la fiche [F013](../features/F013-worker-csv-transform.md).
+Format d'entrée : `delimiter` (un caractère ASCII autre que `"`, CR et LF ; `,` par défaut), `hasHeader` (`true` par défaut), `encoding` (`utf-8` seulement). Guillemets RFC 4180 (`""` dans un champ entre guillemets) ; fins de ligne CRLF ou LF (CR seul est lu, mais les numéros de ligne des erreurs ne comptent que les LF) ; BOM UTF-8 ignoré. Sans en-tête, les colonnes s'appellent `column1`, `column2`… (nombre de champs de la première ligne). Toutes les lignes doivent avoir le nombre de champs de la première.
+
+Opérations, appliquées dans l'ordre, chacune sur les colonnes laissées par les précédentes (une colonne renommée ne répond plus à son ancien nom, une colonne retirée par `select` n'existe plus) ; les filtres se cumulent (et) :
+
+| `op` | Paramètres | Effet |
+|---|---|---|
+| `select` | `columns` : liste non vide, sans doublon | Garde et ordonne ces colonnes. |
+| `rename` | `from`, `to` | Renomme une colonne ; `to` ne doit pas être le nom d'une autre colonne. |
+| `filter` | `column` + exactement un de `equals`, `notEquals`, `contains` (texte), `isEmpty` (booléen) | Garde les lignes satisfaisant la condition (comparaison textuelle exacte, sensible à la casse). |
+
+Sortie : artefact `text/csv; charset=utf-8` nommé `output.csv`, toujours avec en-tête, délimiteur `output.delimiter` (celui de l'entrée par défaut), guillemets seulement si nécessaire, fins de ligne CRLF. Les valeurs des champs (délimiteurs, guillemets, sauts de ligne compris) sont préservées à l'identique. Une entrée vide donne une sortie vide. `rowsIn` / `rowsOut` comptent les lignes de données, en-tête exclu.
+
+Erreurs (code de `FailJob`) :
+
+| Code | Type | Cas |
+|---|---|---|
+| `invalid_payload` | `Fatal` | Payload mal formé ou champ inconnu, délimiteur ou encodage refusé, `input` qui n'est pas `artifact://{id}`. |
+| `unknown_operation` | `Fatal` | `op` autre que `select`, `rename`, `filter`. |
+| `unknown_column` | `Fatal` | Colonne absente à l'étape de l'opération (le message liste les colonnes disponibles). |
+| `duplicate_column` | `Fatal` | Nom en double dans l'en-tête, ou `rename` vers un nom existant. |
+| `malformed_csv` | `Fatal` | Ligne au nombre de champs différent ; numéro de ligne (physique, à partir de 1) dans le message. |
+| `invalid_encoding` | `Fatal` | UTF-8 invalide ; numéro de ligne dans le message. |
+| `input_not_found` | `Fatal` | Artefact d'entrée inconnu (`404`). |
+| `input_read_failed` / `output_write_failed` | `Retryable` (`Fatal` si le Control Plane refuse la requête : `4xx` hors `408`/`429`) | Lecture de l'entrée ou téléversement de la sortie en échec. |
+| `cancelled` | `Retryable` | Tentative annulée (bail perdu, arrêt) ; son résultat est de toute façon abandonné par le SDK. |
+
+Idempotence : chaque tentative crée son propre artefact de sortie, l'entrée n'est jamais modifiée ; une tentative rejouée produit un nouvel artefact identique, et seul celui de la tentative gagnante est référencé par le résultat. En cas d'échec, le téléversement est interrompu : aucun artefact n'est créé. Les sorties des tentatives perdues restent orphelines jusqu'à leur purge (F029).
 
 ## 6. Configuration
 
 | Variable | Défaut | Rôle |
 |---|---|---|
 | `FORGE_CONTROL_PLANE_URL` | — | URL gRPC du Control Plane, en `https://` ([ADR-0013](../adr/0013-tls-sur-tous-les-endpoints-control-plane.md)). |
-| `FORGE_CONTROL_PLANE_CA_CERT` | — | Chemin d'un certificat PEM à approuver en plus des racines du système (certificat de développement, PKI interne). |
+| `FORGE_CONTROL_PLANE_CA_CERT` | — | Chemin d'un certificat PEM à approuver en plus des racines du système (certificat de développement, PKI interne). Un système sans aucune racine (image de conteneur minimale, comme celle du worker CSV) n'approuve que ce certificat. |
 | `FORGE_WORKER_ID` | hostname + pid | Identifiant stable du worker. |
 | `FORGE_WORKER_CONCURRENCY` | nb CPU | Nombre de jobs simultanés. |
-| `FORGE_SHUTDOWN_GRACE` | `30s` | Délai d'arrêt gracieux. |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | — | Export OpenTelemetry. |
+| `FORGE_SHUTDOWN_GRACE` | `30s` | Délai d'arrêt gracieux (F022). |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | — | Export OpenTelemetry (F024). |
+
+Une variable vide vaut absente. `FORGE_CONTROL_PLANE_URL` doit être une origine `https://hôte:port` (ni `http://`, ni chemin) ; `FORGE_WORKER_ID` compte 1 à 128 caractères ASCII imprimables (l'identifiant par défaut est réduit à ces caractères) ; `FORGE_WORKER_CONCURRENCY` est un entier ≥ 1. TLS : `rustls` avec le fournisseur cryptographique `ring` pour le gRPC (`tonic`) comme pour les artefacts (`reqwest`) ; `ring::default_provider` est déprécié depuis rustls 0.23.48 (pas d'échange de clés post-quantique) : passer à `aws-lc-rs` est une décision à part (compilation C avec CMake).

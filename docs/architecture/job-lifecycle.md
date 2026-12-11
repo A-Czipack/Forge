@@ -30,6 +30,7 @@ Règles :
 - Toute transition depuis `Running` déclenchée par un worker exige un `lease_id` correspondant à la tentative courante et non expiré (**fencing**). Sinon : rejet (`FAILED_PRECONDITION`), le worker abandonne le résultat.
 - Un état terminal est définitif.
 - `cancel_requested` est un drapeau, pas un statut : il est posé sur un job `Running` et transmis au worker par le heartbeat.
+- Rejouer `CompleteJob` / `FailJob` avec le `lease_id` et l'issue déjà appliqués est accepté sans effet (idempotence) ; avec une autre issue, c'est un rejet de fencing.
 
 ## 2. Tentatives et retries
 
@@ -63,7 +64,7 @@ sequenceDiagram
         W->>CP: Heartbeat([lease_id], progress)
         CP-->>W: { extended_until, cancel_requested: [] }
     end
-    W->>CP: PUT artifact art_out (flux)
+    W->>CP: POST /api/v1/artifacts (flux) → art_out
     W->>CP: CompleteJob(lease_id, result { output: artifact://art_out })
     CP->>DB: UPDATE Succeeded (si bail valide)
 
@@ -94,7 +95,8 @@ sequenceDiagram
 2. Job `Queued` → `Cancelled` immédiatement.
 3. Job `Running` → `cancel_requested = true` ; le prochain heartbeat renvoie le `lease_id` dans `cancel_requested`. Le SDK déclenche le `CancellationToken` du handler ; le worker confirme via `FailJob(reason=Cancelled)` → `Cancelled`.
 4. Si le worker ne répond plus, l'expiration du bail conclut en `Cancelled` (pas de retry).
-5. Job terminal → `409 Conflict`.
+5. Si le worker rend compte d'une autre issue alors que `cancel_requested` est posé : `CompleteJob` → `Succeeded` (le travail est fait), `FailJob(Fatal)` → `Failed`, `FailJob(Retryable)` → `Cancelled` (pas de retry). Une confirmation `FailJob(Cancelled)` sans demande d'annulation est refusée, job inchangé (décision du 2026-12-10, F004).
+6. Job terminal → `409 Conflict`.
 
 ## 6. Timeout d'exécution
 

@@ -25,18 +25,18 @@ Décision utilisateur : **le MVP ne livre que le worker CSV** (`csv.transform`).
 
 | ID | Feature | Statut | Dépend de |
 |---|---|---|---|
-| [F004](F004-domaine-job-machine-a-etats.md) | Modèle de domaine Job et machine à états | Validée | F001 |
-| [F005](F005-persistance-postgresql.md) | Persistance PostgreSQL et migrations | Validée | F003, F004 |
-| [F006](F006-api-soumission-job.md) | API de soumission de job | Validée | F005 |
-| [F007](F007-api-consultation-jobs.md) | API de consultation des jobs | Validée | F005 |
-| [F008](F008-stockage-artefacts.md) | Stockage et API d'artefacts | Validée | F005 |
-| [F009](F009-enregistrement-workers.md) | Enregistrement des workers (gRPC) | Validée | F002, F005 |
-| [F010](F010-attribution-par-bail.md) | Attribution des jobs par bail | Validée | F009 |
-| [F011](F011-heartbeat-et-resultat.md) | Heartbeat et remontée du résultat | Validée | F010 |
-| [F012](F012-sdk-worker-rust.md) | SDK worker Rust | Validée | F002, F011 |
-| [F013](F013-worker-csv-transform.md) | Worker CSV : `csv.transform` | Validée | F008, F012 |
-| [F014](F014-catalogue-job-types.md) | Catalogue des types de job | Validée | F006 |
-| [F015](F015-test-bout-en-bout-mvp.md) | Test bout en bout du MVP | Validée | F013, F014 |
+| [F004](F004-domaine-job-machine-a-etats.md) | Modèle de domaine Job et machine à états | Terminée | F001 |
+| [F005](F005-persistance-postgresql.md) | Persistance PostgreSQL et migrations | Terminée | F003, F004 |
+| [F006](F006-api-soumission-job.md) | API de soumission de job | Terminée | F005 |
+| [F007](F007-api-consultation-jobs.md) | API de consultation des jobs | Terminée | F005 |
+| [F008](F008-stockage-artefacts.md) | Stockage et API d'artefacts | Terminée | F005 |
+| [F009](F009-enregistrement-workers.md) | Enregistrement des workers (gRPC) | Terminée | F002, F005 |
+| [F010](F010-attribution-par-bail.md) | Attribution des jobs par bail | Terminée | F009 |
+| [F011](F011-heartbeat-et-resultat.md) | Heartbeat et remontée du résultat | Terminée | F010 |
+| [F012](F012-sdk-worker-rust.md) | SDK worker Rust | Terminée | F002, F011 |
+| [F013](F013-worker-csv-transform.md) | Worker CSV : `csv.transform` | Terminée | F008, F012 |
+| [F014](F014-catalogue-job-types.md) | Catalogue des types de job | Terminée | F006 |
+| [F015](F015-test-bout-en-bout-mvp.md) | Test bout en bout du MVP | En cours | F013, F014 |
 
 ## Lot 2 — Fiabilité
 
@@ -62,7 +62,7 @@ Décision utilisateur du 2026-12-09 (Q3) : la notification par webhook est néce
 | F025 | Métriques de file et de workers, health checks | Proposée |
 | F026 | Authentification des workers (jeton ou mTLS) | Proposée |
 | F028 | Priorités et jobs différés (`runAt`) | Proposée |
-| F029 | Rétention et purge des jobs (30 j) et artefacts (7 j) | Proposée |
+| F029 | Rétention et purge des jobs (30 j) et artefacts (7 j), y compris les fichiers temporaires d'artefacts laissés par un plantage du Control Plane | Proposée |
 | F030 | Stockage d'artefacts S3 compatible | Proposée |
 
 ## Lot 4 — Post-MVP : nouveaux workers

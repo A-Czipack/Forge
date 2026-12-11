@@ -5,9 +5,17 @@ Source de vérité des échanges entre les composants de Forge ([ADR-0002](../do
 | Chemin | Contenu | Consommé par |
 |---|---|---|
 | `proto/forge/v1/worker.proto` | Protocole gRPC worker ↔ Control Plane ([worker-protocol.md](../docs/architecture/worker-protocol.md)) | `Forge.Api` (serveur, `Grpc.Tools`), crate `forge-proto` (client, `tonic-prost-build` + `protox`) |
-| `openapi/` | API REST publique, générée depuis le Control Plane (F006) | applications clientes |
+| `openapi/forge-api.v1.json` | API REST publique (OpenAPI 3.1), générée depuis le Control Plane (F006) | applications clientes |
 
-Le code est **généré au build** des deux côtés et n'est jamais commité.
+Le code issu du `.proto` est **généré au build** des deux côtés et n'est jamais commité. Le contrat OpenAPI, lui, est commité : c'est le document que publie `Forge.Api` (`GET /openapi/v1.json`).
+
+## Contrat OpenAPI
+
+Le test `OpenApiContractTests` (`Forge.Api.Tests`) échoue si le document servi par l'API diffère du fichier commité. Après une évolution voulue de l'API (rétrocompatible au sein de `v1` : on ajoute, on ne renomme ni ne supprime), régénérer le fichier puis le commiter :
+
+```powershell
+$env:FORGE_UPDATE_OPENAPI = "1"; dotnet test --project control-plane/tests/Forge.Api.Tests; Remove-Item Env:FORGE_UPDATE_OPENAPI
+```
 
 ## Règles d'évolution
 
@@ -33,7 +41,7 @@ La dernière commande compare à `main` : elle échoue tant que `main` ne contie
 
 ## Test d'interopérabilité .NET ↔ Rust
 
-Le test `execution-plane/crates/forge-proto/tests/interop.rs` appelle `RegisterWorker` sur un `Forge.Api` démarré, en TLS ([ADR-0013](../docs/adr/0013-tls-sur-tous-les-endpoints-control-plane.md)). Il est ignoré par défaut ; la CI le lance dans le workflow `interop`. En local :
+Le test `execution-plane/crates/forge-proto/tests/interop.rs` appelle `RegisterWorker` et `DeregisterWorker` (F009) sur un `Forge.Api` démarré, en TLS, et vérifie la réponse comme un statut d'erreur (`INVALID_ARGUMENT`) ([ADR-0013](../docs/adr/0013-tls-sur-tous-les-endpoints-control-plane.md)). Le test `execution-plane/crates/forge-worker-sdk/tests/interop.rs` fait tourner le SDK (F012) contre ce même `Forge.Api` : artefact téléversé puis relu, job soumis par l'API REST et exécuté jusqu'à `Succeeded`, échec `FATAL` jusqu'à `Failed`, worker `Offline` après l'arrêt. Ils sont ignorés par défaut ; la CI les lance dans le workflow `interop`. En local :
 
 1. Exporter le certificat de développement ASP.NET Core en PEM (il est créé par `dotnet dev-certs https` s'il n'existe pas) :
 
@@ -41,7 +49,7 @@ Le test `execution-plane/crates/forge-proto/tests/interop.rs` appelle `RegisterW
    dotnet dev-certs https --export-path "$env:TEMP\forge-dev.pem" --format Pem
    ```
 
-2. Démarrer le Control Plane dans un terminal séparé (il écoute sur `https://localhost:7080`) :
+2. Démarrer PostgreSQL (`docker compose -f deploy/docker-compose.yml up -d`), puis le Control Plane dans un terminal séparé (il écoute sur `https://localhost:7080` et applique les migrations au démarrage) :
 
    ```powershell
    dotnet run --project control-plane/src/Forge.Api --launch-profile https
@@ -50,5 +58,5 @@ Le test `execution-plane/crates/forge-proto/tests/interop.rs` appelle `RegisterW
 3. Lancer le test :
 
    ```powershell
-   $env:FORGE_CONTROL_PLANE_URL = "https://localhost:7080"; $env:FORGE_CONTROL_PLANE_CA_CERT = "$env:TEMP\forge-dev.pem"; cargo test --manifest-path execution-plane/Cargo.toml -p forge-proto --test interop -- --ignored
+   $env:FORGE_CONTROL_PLANE_URL = "https://localhost:7080"; $env:FORGE_CONTROL_PLANE_CA_CERT = "$env:TEMP\forge-dev.pem"; cargo test --manifest-path execution-plane/Cargo.toml -p forge-proto -p forge-worker-sdk --test interop -- --ignored
    ```

@@ -3,8 +3,15 @@
 #   docker compose -f deploy/docker-compose.yml up -d                     -> PostgreSQL only
 #   docker compose -f deploy/docker-compose.yml --profile apps up --build -> + Control Plane and CSV worker
 #
+# The end-to-end test (F015, control-plane/tests/Forge.EndToEnd) starts this file under its own
+# project name, with two CSV workers (--scale forge-worker-csv=2) and ephemeral host ports
+# (FORGE_API_PORT=0, FORGE_POSTGRES_PORT=0).
+#
 # Defaults are local development values: override them in deploy/.env (see .env.example).
 name: forge
+
+x-forge-database: &forge-database
+  ConnectionStrings__Forge: Host=postgres;Port=5432;Database=${POSTGRES_DB:-forge};Username=${POSTGRES_USER:-forge};Password=${POSTGRES_PASSWORD:-forge-local-only}
 
 services:
   postgres:
@@ -32,6 +39,19 @@ services:
     volumes:
       - forge-certs:/certs
 
+  # One-shot: applies the database migrations ("Forge.Api migrate", F005), then exits.
+  forge-migrate:
+    profiles: [apps]
+    build:
+      context: ..
+      dockerfile: deploy/docker/forge-api.Dockerfile
+    command: ["migrate"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      <<: *forge-database
+
   forge-api:
     profiles: [apps]
     build:
@@ -40,16 +60,20 @@ services:
     depends_on:
       certs:
         condition: service_completed_successfully
-      postgres:
-        condition: service_healthy
+      forge-migrate:
+        condition: service_completed_successfully
     environment:
+      <<: *forge-database
       Kestrel__Endpoints__Https__Url: https://+:7080
       Kestrel__Certificates__Default__Path: /certs/forge-api.crt
       Kestrel__Certificates__Default__KeyPath: /certs/forge-api.key
+      # Artifact contents (F008), kept across restarts in the forge-artifacts volume.
+      Artifacts__RootPath: /var/lib/forge/artifacts
     ports:
       - "${FORGE_API_PORT:-7080}:7080"
     volumes:
       - forge-certs:/certs:ro
+      - forge-artifacts:/var/lib/forge/artifacts
     healthcheck:
       test: ["CMD", "curl", "-fsS", "--cacert", "/certs/ca.crt", "https://localhost:7080/health"]
       interval: 5s
@@ -68,12 +92,15 @@ services:
     environment:
       FORGE_CONTROL_PLANE_URL: https://forge-api:7080
       FORGE_CONTROL_PLANE_CA_CERT: /certs/ca.crt
+      # Jobs run at the same time by each worker; empty = number of CPUs.
+      FORGE_WORKER_CONCURRENCY: ${FORGE_WORKER_CONCURRENCY:-}
       RUST_LOG: ${RUST_LOG:-info}
     volumes:
       - forge-certs:/certs:ro
-    # The worker stops cleanly on Ctrl+C (SIGINT); SIGTERM handling comes with F022.
+    # The worker stops on SIGINT or SIGTERM, dropping its jobs in progress; their drain comes with F022.
     stop_signal: SIGINT
 
 volumes:
   postgres-data:
   forge-certs:
+  forge-artifacts:

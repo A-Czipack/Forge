@@ -1,0 +1,1056 @@
+{
+  "openapi": "3.1.1",
+  "info": {
+    "title": "Forge API",
+    "description": "Public API of Forge, the distributed job execution engine: submit jobs, follow them, exchange their files as artifacts, and see the registered workers.",
+    "version": "v1"
+  },
+  "paths": {
+    "/api/v1/jobs": {
+      "post": {
+        "tags": [
+          "Jobs"
+        ],
+        "summary": "Submit a job.",
+        "description": "Persists the job, queued, before answering 202 with its Location. The job type must be in the catalogue (GET /api/v1/job-types), which gives the defaults of maxAttempts and timeoutSeconds and the bounds of maxAttempts and of the payload size; otherwise 400 with the extension code 'unknown_job_type'. With an Idempotency-Key already used by the client: 200 and the existing job when the submission is the same (same type, payload as JSON, maxAttempts, timeoutSeconds and labels, defaults applied), 409 otherwise.",
+        "operationId": "SubmitJob",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Makes the submission idempotent for the client: 1 to 255 printable ASCII characters. An empty value counts as absent.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SubmitJobRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubmitJobResponse"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubmitJobResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HttpValidationProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Unsupported Media Type",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "Jobs"
+        ],
+        "summary": "List jobs.",
+        "description": "Jobs by submission time, most recent first, without their payload, one page at a time: pass the nextCursor of a page as 'cursor', with the same filters, to get the next one. A job is listed once whatever is submitted meanwhile; jobs submitted after the first page do not show up in the next ones.",
+        "operationId": "ListJobs",
+        "parameters": [
+          {
+            "name": "type",
+            "in": "query",
+            "description": "Only the jobs of this job type, e.g. 'csv.transform'.",
+            "schema": {
+              "maxLength": 64,
+              "type": "string"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "description": "Only the jobs in this status.",
+            "schema": {
+              "enum": [
+                "Queued",
+                "Running",
+                "Succeeded",
+                "Failed",
+                "Cancelled"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Maximum number of jobs of the page, from 1 to 100. Default: 20.",
+            "schema": {
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer",
+              "format": "int32",
+              "default": 20
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "The nextCursor of the previous page, as is; none for the first page.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobListResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HttpValidationProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/jobs/{id}": {
+      "get": {
+        "tags": [
+          "Jobs"
+        ],
+        "summary": "Get a job.",
+        "description": "State of the job: its submission, its attempts, its result once Succeeded or its error once Failed. Fields without a value are null.",
+        "operationId": "GetJob",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Job id, as returned by the submission.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/artifacts": {
+      "post": {
+        "tags": [
+          "Artifacts"
+        ],
+        "summary": "Upload an artifact.",
+        "description": "Stores the request body, streamed, as a new immutable artifact, and answers 201 with its Location once it is completely stored. The body is the raw content, of any media type (Content-Type, application/octet-stream when absent). Above the maximum size (1 GiB by default), 413 and nothing is stored; an interrupted upload leaves nothing either.",
+        "operationId": "UploadArtifact",
+        "parameters": [
+          {
+            "name": "X-Forge-Filename",
+            "in": "header",
+            "description": "File name of the content, given back by the download: 1 to 255 characters, without path separator. An empty value counts as absent.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Forge-Job-Id",
+            "in": "header",
+            "description": "Id of the job whose attempt produces the artifact, recorded with it; sent by the workers. 400 when no job has this id. An empty value counts as absent.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "Raw content of the artifact. Its Content-Type is stored and given back by the download.",
+          "content": {
+            "*/*": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtifactResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HttpValidationProblemDetails"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Payload Too Large",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/artifacts/{id}": {
+      "get": {
+        "tags": [
+          "Artifacts"
+        ],
+        "summary": "Download an artifact.",
+        "description": "Content of the artifact, streamed, with its media type, its Content-Length, its SHA-256 as ETag (If-None-Match answers 304) and, when it was uploaded with a file name, a Content-Disposition attachment.",
+        "operationId": "DownloadArtifact",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Artifact id, as returned by the upload.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Content of the artifact, in the media type it was uploaded with.",
+            "headers": {
+              "ETag": {
+                "description": "SHA-256 of the content, quoted: 64 lowercase hexadecimal digits.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Length": {
+                "description": "Size of the content, in bytes.",
+                "schema": {
+                  "type": "integer"
+                }
+              },
+              "Content-Disposition": {
+                "description": "attachment with the file name of the upload; absent when it had none.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "*/*": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "If-None-Match matches the ETag: the content is unchanged (artifacts are immutable)."
+          }
+        }
+      }
+    },
+    "/api/v1/workers": {
+      "get": {
+        "tags": [
+          "Workers"
+        ],
+        "summary": "List workers.",
+        "description": "Every worker registered through the worker protocol, Offline ones included, by id: its capabilities, its status and its latest sign of life. Not paginated.",
+        "operationId": "ListWorkers",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkerListResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/job-types": {
+      "get": {
+        "tags": [
+          "Job types"
+        ],
+        "summary": "List job types.",
+        "description": "The job type catalogue, by type: the job types a submission may use, their defaults and bounds, and the number of online workers declaring each. Job types declared by workers but missing from the catalogue are not listed. Not paginated.",
+        "operationId": "ListJobTypes",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobTypeListResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "ArtifactResponse": {
+        "required": [
+          "id",
+          "uri",
+          "sizeBytes",
+          "sha256",
+          "contentType"
+        ],
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Artifact id (UUIDv7).",
+            "format": "uuid"
+          },
+          "uri": {
+            "type": "string",
+            "description": "Reference of the artifact in job payloads and results: artifact://{id}."
+          },
+          "sizeBytes": {
+            "type": "integer",
+            "description": "Size of the content, in bytes.",
+            "format": "int64"
+          },
+          "sha256": {
+            "type": "string",
+            "description": "SHA-256 of the content, in lowercase hexadecimal; also the ETag of the download."
+          },
+          "contentType": {
+            "type": "string",
+            "description": "Media type of the content, as uploaded (application/octet-stream when none was given)."
+          }
+        },
+        "description": "Artifact stored by `POST /api/v1/artifacts`."
+      },
+      "AttemptOutcome": {
+        "enum": [
+          "Running",
+          "Succeeded",
+          "Retryable",
+          "Fatal",
+          "Cancelled",
+          "LeaseExpired"
+        ],
+        "description": "Outcome of an Attempt."
+      },
+      "HttpValidationProblemDetails": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "title": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "status": {
+            "type": [
+              "null",
+              "integer"
+            ],
+            "format": "int32"
+          },
+          "detail": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "instance": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "errors": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "JobAttemptResponse": {
+        "required": [
+          "number",
+          "workerId",
+          "outcome",
+          "startedAt",
+          "finishedAt",
+          "error"
+        ],
+        "type": "object",
+        "properties": {
+          "number": {
+            "type": "integer",
+            "description": "Rank of the attempt, starting at 1.",
+            "format": "int32"
+          },
+          "workerId": {
+            "type": "string",
+            "description": "Worker that ran the attempt."
+          },
+          "outcome": {
+            "description": "Outcome of the attempt; Running while it is in progress.",
+            "$ref": "#/components/schemas/AttemptOutcome"
+          },
+          "startedAt": {
+            "type": "string",
+            "description": "Start of the attempt, UTC.",
+            "format": "date-time"
+          },
+          "finishedAt": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "description": "End of the attempt, UTC; null while it is running.",
+            "format": "date-time"
+          },
+          "error": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "description": "Error of the attempt, when it failed.",
+                "$ref": "#/components/schemas/JobErrorResponse"
+              }
+            ]
+          }
+        },
+        "description": "One execution of a job by a worker."
+      },
+      "JobErrorResponse": {
+        "required": [
+          "code",
+          "message"
+        ],
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "Stable machine-readable code, e.g. 'LeaseExpired'."
+          },
+          "message": {
+            "type": "string",
+            "description": "Human-readable message."
+          }
+        },
+        "description": "Error of a job or of an attempt."
+      },
+      "JobListResponse": {
+        "required": [
+          "items",
+          "nextCursor"
+        ],
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/JobSummaryResponse"
+            },
+            "description": "Jobs of the page, most recent first."
+          },
+          "nextCursor": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "description": "Opaque cursor of the next page, to pass as is in 'cursor' with the same filters; null on the last page."
+          }
+        },
+        "description": "A page of jobs returned by `GET /api/v1/jobs`."
+      },
+      "JobResponse": {
+        "required": [
+          "id",
+          "type",
+          "status",
+          "payload",
+          "labels",
+          "maxAttempts",
+          "timeoutSeconds",
+          "attemptCount",
+          "cancelRequested",
+          "createdAt",
+          "startedAt",
+          "finishedAt",
+          "result",
+          "error",
+          "attempts"
+        ],
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Job id (UUIDv7).",
+            "format": "uuid"
+          },
+          "type": {
+            "type": "string",
+            "description": "Job type, e.g. 'csv.transform'."
+          },
+          "status": {
+            "description": "Current status of the job.",
+            "$ref": "#/components/schemas/JobStatus"
+          },
+          "payload": {
+            "description": "Input parameters of the job, as submitted.",
+            "$ref": "#/components/schemas/JsonObject"
+          },
+          "labels": {
+            "type": [
+              "null",
+              "object"
+            ],
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Key/value pairs classifying the job, as submitted; null when it has none."
+          },
+          "maxAttempts": {
+            "type": "integer",
+            "description": "Maximum number of attempts.",
+            "format": "int32"
+          },
+          "timeoutSeconds": {
+            "type": [
+              "null",
+              "integer"
+            ],
+            "description": "Maximum duration of an attempt, in seconds; null when neither the submission nor its job type gave one.",
+            "format": "int32"
+          },
+          "attemptCount": {
+            "type": "integer",
+            "description": "Number of attempts started so far.",
+            "format": "int32"
+          },
+          "cancelRequested": {
+            "type": "boolean",
+            "description": "True when a cancellation was requested while the job was running."
+          },
+          "createdAt": {
+            "type": "string",
+            "description": "Submission time, UTC.",
+            "format": "date-time"
+          },
+          "startedAt": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "description": "Start of the first attempt, UTC; null until then.",
+            "format": "date-time"
+          },
+          "finishedAt": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "description": "Time the job reached a terminal status (Succeeded, Failed, Cancelled), UTC; null until then.",
+            "format": "date-time"
+          },
+          "result": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "description": "Output of the job; set only when it has Succeeded.",
+                "$ref": "#/components/schemas/JsonObject"
+              }
+            ]
+          },
+          "error": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "description": "Error that made the job fail; set only when it has Failed.",
+                "$ref": "#/components/schemas/JobErrorResponse"
+              }
+            ]
+          },
+          "attempts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/JobAttemptResponse"
+            },
+            "description": "Attempts of the job, in order."
+          }
+        },
+        "description": "A job as returned by `GET /api/v1/jobs/{id}`. Fields without a value are null."
+      },
+      "JobStatus": {
+        "enum": [
+          "Queued",
+          "Running",
+          "Succeeded",
+          "Failed",
+          "Cancelled"
+        ],
+        "description": "Status of a job; see docs/architecture/job-lifecycle.md."
+      },
+      "JobSummaryResponse": {
+        "required": [
+          "id",
+          "type",
+          "status",
+          "attemptCount",
+          "maxAttempts",
+          "labels",
+          "createdAt",
+          "startedAt",
+          "finishedAt"
+        ],
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Job id (UUIDv7).",
+            "format": "uuid"
+          },
+          "type": {
+            "type": "string",
+            "description": "Job type, e.g. 'csv.transform'."
+          },
+          "status": {
+            "description": "Current status of the job.",
+            "$ref": "#/components/schemas/JobStatus"
+          },
+          "attemptCount": {
+            "type": "integer",
+            "description": "Number of attempts started so far.",
+            "format": "int32"
+          },
+          "maxAttempts": {
+            "type": "integer",
+            "description": "Maximum number of attempts.",
+            "format": "int32"
+          },
+          "labels": {
+            "type": [
+              "null",
+              "object"
+            ],
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Key/value pairs classifying the job, as submitted; null when it has none."
+          },
+          "createdAt": {
+            "type": "string",
+            "description": "Submission time, UTC.",
+            "format": "date-time"
+          },
+          "startedAt": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "description": "Start of the first attempt, UTC; null until then.",
+            "format": "date-time"
+          },
+          "finishedAt": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "description": "Time the job reached a terminal status, UTC; null until then.",
+            "format": "date-time"
+          }
+        },
+        "description": "A job in a list: its state, without payload, result, error or attempts (see `GET /api/v1/jobs/{id}`)."
+      },
+      "JobTypeListResponse": {
+        "required": [
+          "items"
+        ],
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/JobTypeResponse"
+            },
+            "description": "Every job type of the catalogue, by type."
+          }
+        },
+        "description": "The job types returned by `GET /api/v1/job-types`."
+      },
+      "JobTypeResponse": {
+        "required": [
+          "type",
+          "defaultMaxAttempts",
+          "maxMaxAttempts",
+          "defaultTimeoutSeconds",
+          "maxPayloadBytes",
+          "onlineWorkers"
+        ],
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Name of the job type, e.g. 'csv.transform'."
+          },
+          "defaultMaxAttempts": {
+            "type": "integer",
+            "description": "Maximum number of attempts of a job whose submission gives none.",
+            "format": "int32"
+          },
+          "maxMaxAttempts": {
+            "type": "integer",
+            "description": "Highest maxAttempts a submission may ask for.",
+            "format": "int32"
+          },
+          "defaultTimeoutSeconds": {
+            "type": [
+              "null",
+              "integer"
+            ],
+            "description": "Timeout of an attempt, in seconds, of a job whose submission gives none; null for none.",
+            "format": "int32"
+          },
+          "maxPayloadBytes": {
+            "type": "integer",
+            "description": "Maximum size of a payload, as UTF-8 JSON, in bytes.",
+            "format": "int32"
+          },
+          "onlineWorkers": {
+            "type": "integer",
+            "description": "Number of Online workers declaring the job type. Informational: a worker stopped without deregistering stays Online.",
+            "format": "int32"
+          }
+        },
+        "description": "A job type of the catalogue."
+      },
+      "JsonObject": {
+        "type": "object",
+        "description": "A JSON object."
+      },
+      "ProblemDetails": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "title": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "status": {
+            "type": [
+              "null",
+              "integer"
+            ],
+            "format": "int32"
+          },
+          "detail": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "instance": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
+      "SubmitJobRequest": {
+        "required": [
+          "type",
+          "payload"
+        ],
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Job type, formatted 'domain.action[.vN]' in lower case (at most 64 characters), e.g. 'csv.transform'. Must be in the catalogue (GET /api/v1/job-types)."
+          },
+          "payload": {
+            "description": "Input parameters of the job: a JSON object of at most the maxPayloadBytes of its job type (1 MiB at most). Larger data goes through an artifact.",
+            "$ref": "#/components/schemas/JsonObject"
+          },
+          "maxAttempts": {
+            "type": [
+              "null",
+              "integer"
+            ],
+            "description": "Maximum number of attempts, from 1 to the maxMaxAttempts of the job type. Default: the defaultMaxAttempts of the job type.",
+            "format": "int32"
+          },
+          "timeoutSeconds": {
+            "type": [
+              "null",
+              "integer"
+            ],
+            "description": "Maximum duration of an attempt, in seconds, from 1 to 86400. Default: the defaultTimeoutSeconds of the job type, if any.",
+            "format": "int32"
+          },
+          "labels": {
+            "type": [
+              "null",
+              "object"
+            ],
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Free key/value pairs classifying the job: at most 20, keys of 1 to 63 characters, values of at most 256 characters."
+          }
+        },
+        "description": "Body of `POST /api/v1/jobs`."
+      },
+      "SubmitJobResponse": {
+        "required": [
+          "id",
+          "status",
+          "createdAt"
+        ],
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Job id (UUIDv7).",
+            "format": "uuid"
+          },
+          "status": {
+            "description": "Current status of the job: Queued for a new job.",
+            "$ref": "#/components/schemas/JobStatus"
+          },
+          "createdAt": {
+            "type": "string",
+            "description": "Submission time, UTC.",
+            "format": "date-time"
+          }
+        },
+        "description": "Job accepted by `POST /api/v1/jobs`, new or found by its idempotency key."
+      },
+      "WorkerListResponse": {
+        "required": [
+          "items"
+        ],
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkerResponse"
+            },
+            "description": "Every registered worker, Offline ones included, by id."
+          }
+        },
+        "description": "The workers returned by `GET /api/v1/workers`."
+      },
+      "WorkerResponse": {
+        "required": [
+          "id",
+          "jobTypes",
+          "maxConcurrency",
+          "version",
+          "labels",
+          "status",
+          "registeredAt",
+          "lastHeartbeatAt"
+        ],
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Stable worker id, chosen by the worker."
+          },
+          "jobTypes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Job types the worker can execute (its capabilities), e.g. 'csv.transform'."
+          },
+          "maxConcurrency": {
+            "type": "integer",
+            "description": "Maximum number of jobs the worker executes concurrently.",
+            "format": "int32"
+          },
+          "version": {
+            "type": "string",
+            "description": "Version of the worker binary, as declared; may be empty."
+          },
+          "labels": {
+            "type": [
+              "null",
+              "object"
+            ],
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Key/value pairs declared by the worker (zone, os…); null when it declared none."
+          },
+          "status": {
+            "description": "Status of the worker. Informational: the leases decide who executes a job.",
+            "$ref": "#/components/schemas/WorkerStatus"
+          },
+          "registeredAt": {
+            "type": "string",
+            "description": "Time of the latest registration (latest start of the worker), UTC.",
+            "format": "date-time"
+          },
+          "lastHeartbeatAt": {
+            "type": "string",
+            "description": "Latest sign of life of the worker (registration or heartbeat), UTC.",
+            "format": "date-time"
+          }
+        },
+        "description": "A registered worker, as it declared itself at its latest registration."
+      },
+      "WorkerStatus": {
+        "enum": [
+          "Online",
+          "Draining",
+          "Offline"
+        ],
+        "description": "Status of a worker, from its registration, its deregistration or its heartbeats. Informational: the leases decide who executes a job."
+      }
+    }
+  },
+  "tags": [
+    {
+      "name": "Jobs"
+    },
+    {
+      "name": "Artifacts"
+    },
+    {
+      "name": "Workers"
+    },
+    {
+      "name": "Job types"
+    }
+  ]
+}
