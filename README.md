@@ -52,6 +52,8 @@ Location: /api/v1/jobs/0193a5f2-…
 
 L'application consulte ensuite `GET /api/v1/jobs/{id}` jusqu'à la fin du job, puis télécharge le fichier résultat. Le MVP s'arrête là : un job `csv.transform` exécuté de bout en bout par le worker CSV.
 
+Commandes complètes : [Scénario bout en bout (MVP)](#scénario-bout-en-bout-mvp).
+
 ## Organisation du dépôt
 
 ```
@@ -87,6 +89,12 @@ cargo fmt --manifest-path execution-plane/Cargo.toml --check
 ```
 
 Les tests d'intégration de `Forge.Infrastructure.Tests` démarrent PostgreSQL avec Testcontainers : Docker doit tourner.
+
+Le test bout en bout du MVP (`control-plane/tests/Forge.EndToEnd`, workflow `e2e`) est ignoré par `dotnet test` sauf si `FORGE_E2E=1` : il construit les images et démarre l'environnement complet de docker-compose (projet `forge-e2e`, ports éphémères, deux workers CSV), puis le supprime ; ses journaux sont conservés dans `TestResults/e2e/`. Le premier lancement construit les images (plusieurs minutes) :
+
+```powershell
+$env:FORGE_E2E = "1"; dotnet test --project control-plane/tests/Forge.EndToEnd
+```
 
 Le Control Plane écoute en HTTPS sur `https://localhost:7080` ([ADR-0013](docs/adr/0013-tls-sur-tous-les-endpoints-control-plane.md)). Lancé avec `dotnet run` (environnement `Development`), il se connecte au PostgreSQL local de docker-compose et applique les migrations au démarrage : démarrer d'abord les dépendances (voir [Démarrage local](#démarrage-local)). Il range le contenu des artefacts dans `control-plane/src/Forge.Api/.artifacts/` (ignoré par Git ; `Artifacts__RootPath` pour le changer). Vérifications des contrats (buf) et test d'interopérabilité .NET ↔ Rust : voir [contracts/README.md](contracts/README.md).
 
@@ -148,6 +156,91 @@ docker compose -f deploy/docker-compose.yml --profile apps down
 ```
 
 Ajouter `-v` à cette commande supprime aussi la base, les artefacts et les certificats. Le port 7080 est le même que celui de `dotnet run` : pour faire tourner les deux, changer `FORGE_API_PORT` dans `deploy/.env`.
+
+## Scénario bout en bout (MVP)
+
+Équivalent manuel du test bout en bout : un fichier CSV transformé par deux workers CSV, sur un poste où seul Docker est installé. Commandes Windows PowerShell (5.1 suffit), depuis la racine du dépôt ; `curl.exe` est livré avec Windows.
+
+1. Démarrer l'environnement complet avec deux workers CSV, puis extraire la CA locale ([ADR-0013](docs/adr/0013-tls-sur-tous-les-endpoints-control-plane.md)) dont `curl.exe` se servira (`--ssl-no-revoke` : la CA locale ne publie pas de liste de révocation, que le `curl.exe` de Windows chercherait) :
+
+   ```powershell
+   docker compose -f deploy/docker-compose.yml --profile apps up -d --build --wait --scale forge-worker-csv=2
+   docker compose -f deploy/docker-compose.yml cp certs:/certs/ca.crt "$env:TEMP\forge-ca.crt"
+   $api = 'https://localhost:7080'
+   $curl = '-sS', '--fail-with-body', '--ssl-no-revoke', '--cacert', "$env:TEMP\forge-ca.crt"
+   ```
+
+2. Téléverser le CSV de référence du test :
+
+   ```powershell
+   $artifact = curl.exe @curl -H "Content-Type: text/csv" -H "X-Forge-Filename: customers.csv" --data-binary "@control-plane/tests/Forge.EndToEnd/Data/customers.csv" "$api/api/v1/artifacts" | ConvertFrom-Json
+   $artifact.uri
+   ```
+
+3. Soumettre 20 jobs `csv.transform` (clients français, colonne renommée, sortie séparée par `;`). Le corps est écrit dans un fichier, Windows PowerShell 5.1 retirant les guillemets d'un JSON passé en argument à `curl.exe` :
+
+   ```powershell
+   $job = @{
+       type    = 'csv.transform'
+       payload = @{
+           input      = $artifact.uri
+           operations = @(
+               @{ op = 'select'; columns = @('id', 'name', 'country') },
+               @{ op = 'rename'; from = 'name'; to = 'fullName' },
+               @{ op = 'filter'; column = 'country'; equals = 'FR' }
+           )
+           output     = @{ delimiter = ';' }
+       }
+   }
+   [IO.File]::WriteAllText("$env:TEMP\forge-job.json", (ConvertTo-Json $job -Depth 5 -Compress))
+   $ids = 1..20 | ForEach-Object {
+       (curl.exe @curl -H "Content-Type: application/json" --data-binary "@$env:TEMP\forge-job.json" "$api/api/v1/jobs" | ConvertFrom-Json).id
+   }
+   ```
+
+4. Attendre la fin des jobs, puis afficher leurs statuts (20 `Succeeded`) et le nombre de jobs exécutés par chaque worker (les deux en ont exécuté) :
+
+   ```powershell
+   do {
+       Start-Sleep -Seconds 1
+       $jobs = $ids | ForEach-Object { curl.exe @curl "$api/api/v1/jobs/$_" | ConvertFrom-Json }
+   } while ($jobs | Where-Object { $_.status -in 'Queued', 'Running' })
+   $jobs | Group-Object status | Select-Object Name, Count
+   $jobs | ForEach-Object { $_.attempts[-1].workerId } | Group-Object | Select-Object Name, Count
+   ```
+
+5. Lire le résultat d'un job (`rowsIn` 6, `rowsOut` 3) et télécharger sa sortie :
+
+   ```powershell
+   $jobs[0].result
+   $output = $jobs[0].result.output -replace '^artifact://', ''
+   curl.exe @curl -o "$env:TEMP\forge-output.csv" "$api/api/v1/artifacts/$output"
+   Get-Content -Encoding UTF8 "$env:TEMP\forge-output.csv"
+   ```
+
+   Sortie attendue :
+
+   ```text
+   id;fullName;country
+   1;Alice Martin;FR
+   2;Durand, Bob;FR
+   5;Élodie Petit;FR
+   ```
+
+6. Soumettre un job au payload invalide : il finit `Failed` après une seule tentative (`attemptCount` 1 sur `maxAttempts` 3), avec le code `invalid_payload` :
+
+   ```powershell
+   [IO.File]::WriteAllText("$env:TEMP\forge-invalid-job.json", '{ "type": "csv.transform", "payload": { "input": "not-an-artifact-reference" } }')
+   $invalid = curl.exe @curl -H "Content-Type: application/json" --data-binary "@$env:TEMP\forge-invalid-job.json" "$api/api/v1/jobs" | ConvertFrom-Json
+   Start-Sleep -Seconds 2
+   curl.exe @curl "$api/api/v1/jobs/$($invalid.id)" | ConvertFrom-Json | Select-Object status, attemptCount, maxAttempts, error
+   ```
+
+7. Arrêter l'environnement (voir [Démarrage local](#démarrage-local) ; `-v` supprime aussi la base, les artefacts et les certificats) :
+
+   ```powershell
+   docker compose -f deploy/docker-compose.yml --profile apps down
+   ```
 
 ## Contribuer
 

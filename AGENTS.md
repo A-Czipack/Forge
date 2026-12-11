@@ -74,6 +74,7 @@ dotnet build control-plane/Forge.sln
 dotnet test control-plane/Forge.sln
 dotnet format control-plane/Forge.sln --verify-no-changes
 $env:FORGE_UPDATE_OPENAPI = "1"; dotnet test --project control-plane/tests/Forge.Api.Tests   # régénère contracts/openapi/forge-api.v1.json
+$env:FORGE_E2E = "1"; dotnet test --project control-plane/tests/Forge.EndToEnd   # test bout en bout du MVP via docker-compose (ignoré sans FORGE_E2E)
 dotnet tool restore   # dotnet-ef, puis : dotnet ef migrations add <Nom> --project control-plane/src/Forge.Infrastructure --startup-project control-plane/src/Forge.Infrastructure --output-dir Persistence/Migrations
 ```
 

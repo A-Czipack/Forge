@@ -25,7 +25,17 @@ const ARTIFACT_READ_TIMEOUT: Duration = Duration::from_secs(60);
 /// Opens the gRPC channel lazily: a Control Plane that cannot be reached shows up as
 /// `UNAVAILABLE` on each call, and the channel reconnects by itself.
 pub(crate) fn grpc_channel(config: &WorkerConfig) -> Result<Channel, ConfigError> {
-    let mut tls = ClientTlsConfig::new().with_native_roots();
+    Ok(grpc_endpoint(config, has_system_roots())?.connect_lazy())
+}
+
+/// The endpoint of the gRPC channel. tonic refuses `with_native_roots` when the system has no
+/// root certificate (a slim container image): the configured certificate alone is then
+/// trusted, as by the artifact client.
+fn grpc_endpoint(config: &WorkerConfig, system_roots: bool) -> Result<Endpoint, ConfigError> {
+    let mut tls = ClientTlsConfig::new();
+    if system_roots {
+        tls = tls.with_native_roots();
+    }
     if let Some(pem) = config.ca_certificate_pem() {
         parse_certificates(pem)?;
         tls = tls.ca_certificate(Certificate::from_pem(pem));
@@ -40,7 +50,12 @@ pub(crate) fn grpc_channel(config: &WorkerConfig) -> Result<Channel, ConfigError
         .http2_keep_alive_interval(KEEP_ALIVE_INTERVAL)
         .keep_alive_timeout(KEEP_ALIVE_TIMEOUT)
         .keep_alive_while_idle(true);
-    Ok(endpoint.connect_lazy())
+    Ok(endpoint)
+}
+
+/// True when the system provides at least one root certificate.
+fn has_system_roots() -> bool {
+    !rustls_native_certs::load_native_certs().certs.is_empty()
 }
 
 /// HTTP client of the artifact API, `https` only, HTTP/2 or HTTP/1.1 negotiated by ALPN.
@@ -117,6 +132,15 @@ mod tests {
     #[test]
     fn builds_both_clients_without_extra_certificate() {
         assert!(http_client(&config()).is_ok());
+    }
+
+    #[test]
+    fn trusts_the_configured_certificate_alone_without_system_roots() {
+        let ca = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
+        let config = config().with_ca_certificate_pem(ca.cert.pem().into_bytes());
+
+        assert!(grpc_endpoint(&config, false).is_ok());
+        assert!(grpc_endpoint(&config, true).is_ok());
     }
 
     #[test]
