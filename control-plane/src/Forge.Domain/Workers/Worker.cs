@@ -110,6 +110,25 @@ public sealed class Worker
     /// </summary>
     public void Deregister() => Status = WorkerStatus.Offline;
 
+    /// <summary>
+    /// The worker has sent no sign of life for longer than <paramref name="silence"/> (F016): <see cref="WorkerStatus.Online"/>
+    /// or <see cref="WorkerStatus.Draining"/> → <see cref="WorkerStatus.Offline"/>. Its leases are not touched: they expire.
+    /// Returns true when the worker went offline, false when it is still alive or already offline.
+    /// </summary>
+    public bool GoOfflineIfSilent(DateTimeOffset now, TimeSpan silence)
+    {
+        Time.EnsureUtc(now, nameof(now));
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(silence, TimeSpan.Zero);
+
+        if (Status == WorkerStatus.Offline || now - LastHeartbeatAt <= silence)
+        {
+            return false;
+        }
+
+        Status = WorkerStatus.Offline;
+        return true;
+    }
+
     private static Dictionary<string, string>? CopyLabels(IReadOnlyDictionary<string, string>? labels)
     {
         if (labels is null || labels.Count == 0)

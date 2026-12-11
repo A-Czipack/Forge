@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
 
 namespace Forge.Api.Tests;
 
@@ -15,5 +16,6 @@ public sealed class ForgeApiFactory : WebApplicationFactory<Program>
         builder.UseSetting("ConnectionStrings:Forge", "Host=localhost;Database=forge-api-tests");
         builder.UseSetting("Artifacts:RootPath", Path.Combine(Path.GetTempPath(), "forge-api-tests", "unused-artifacts"));
         TestJobTypes.Configure(builder);
+        builder.ConfigureTestServices(TestBackgroundTasks.Remove);
     }
 }

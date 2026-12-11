@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Forge.Api.Tests;
@@ -42,6 +43,7 @@ public sealed class KestrelForgeApiFactory : WebApplicationFactory<Program>
         builder.UseSetting("ConnectionStrings:Forge", _database.ConnectionString);
         builder.UseSetting("Artifacts:RootPath", _database.ArtifactsRoot);
         TestJobTypes.Configure(builder);
+        builder.ConfigureTestServices(TestBackgroundTasks.Remove);
         builder.UseSetting("Kestrel:Endpoints:Https:Url", "http://127.0.0.1:0");
         builder.UseSetting("Kestrel:Endpoints:Https:Protocols", _protocols);
         builder.UseSetting("Logging:LogLevel:Default", "Warning");

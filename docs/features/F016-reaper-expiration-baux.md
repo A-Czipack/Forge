@@ -1,6 +1,6 @@
 # F016 — Reaper : expiration des baux et reprise des jobs
 
-- **Statut** : Validée
+- **Statut** : Terminée
 - **Lot** : 2 — Fiabilité
 - **Dépend de** : F011
 - **ADR liées** : [0005](../adr/0005-modele-pull-avec-bail.md), [0006](../adr/0006-postgresql-stockage-et-file.md), [0007](../adr/0007-semantique-at-least-once.md)
@@ -40,14 +40,14 @@ Reprendre automatiquement les jobs dont le worker a disparu (crash, coupure rés
 
 ## Critères d'acceptation
 
-- [ ] Étant donné un job `Running` dont le bail est échu et à qui il reste des tentatives, quand le reaper passe, alors la tentative est `LeaseExpired` (erreur `LeaseExpired`), le job est `Queued` avec `available_at` = instant du passage, et un autre worker l'obtient par `LeaseJobs` (tentative 2).
-- [ ] Étant donné un job dont la dernière tentative autorisée a un bail échu, quand le reaper passe, alors le job est `Failed` avec la dernière erreur `LeaseExpired`.
-- [ ] Étant donné un job `Running` avec `cancel_requested` et un bail échu, quand le reaper passe, alors le job est `Cancelled` sans nouvelle tentative.
-- [ ] Étant donné un bail prolongé par heartbeat, ou pas encore échu, quand le reaper passe, alors le job est inchangé (`row_version` compris).
-- [ ] Étant donné 250 jobs aux baux échus et deux reapers lancés en parallèle, quand ils ont fini, alors chaque job a exactement une tentative `LeaseExpired` et `attempt_count` inchangé.
-- [ ] Étant donné un worker qui a pris un job puis s'est arrêté sans rien rendre, quand le bail expire, alors un second worker termine le job (`Succeeded`, 2 tentatives) et le `CompleteJob` tardif du premier est refusé en `FAILED_PRECONDITION`. *Test d'interopérabilité avec le vrai `Forge.Api`.*
-- [ ] Étant donné PostgreSQL indisponible pendant un passage, quand il redevient disponible, alors le passage suivant expire les baux échus et l'hôte n'a pas redémarré.
-- [ ] Étant donné un worker sans heartbeat depuis plus de `Workers:OfflineAfter`, quand le tracker passe, alors le worker est `Offline` et n'est plus compté dans `onlineWorkers` ; son heartbeat suivant reçoit `NOT_FOUND`.
+- [x] Étant donné un job `Running` dont le bail est échu et à qui il reste des tentatives, quand le reaper passe, alors la tentative est `LeaseExpired` (erreur `LeaseExpired`), le job est `Queued` avec `available_at` = instant du passage, et un autre worker l'obtient par `LeaseJobs` (tentative 2). *`LeaseReaperTests.An_expired_lease_ends_its_attempt_and_queues_the_job_again_for_another_worker` (bail échu exactement à l'instant du passage ; le premier worker reçoit ensuite `FAILED_PRECONDITION` et son bail dans `lost`).*
+- [x] Étant donné un job dont la dernière tentative autorisée a un bail échu, quand le reaper passe, alors le job est `Failed` avec la dernière erreur `LeaseExpired`. *`LeaseReaperTests.An_expired_lease_on_the_last_allowed_attempt_fails_the_job`.*
+- [x] Étant donné un job `Running` avec `cancel_requested` et un bail échu, quand le reaper passe, alors le job est `Cancelled` sans nouvelle tentative. *`LeaseReaperTests.An_expired_lease_of_a_job_whose_cancellation_was_requested_cancels_it_without_new_attempt` (`cancel_requested` posé par le domaine, l'API d'annulation venant en F019).*
+- [x] Étant donné un bail prolongé par heartbeat, ou pas encore échu, quand le reaper passe, alors le job est inchangé (`row_version` compris). *`LeaseReaperTests.A_lease_extended_by_heartbeat_or_not_expired_yet_is_left_untouched` (une microseconde avant l'échéance : statut, bail, tentatives et `row_version` inchangés ; à l'échéance, les deux baux sont expirés). Ordre et enchaînement des lots : `A_pass_expires_the_longest_expired_leases_first_batch_after_batch`.*
+- [x] Étant donné 250 jobs aux baux échus et deux reapers lancés en parallèle, quand ils ont fini, alors chaque job a exactement une tentative `LeaseExpired` et `attempt_count` inchangé. *`LeaseReaperTests.Two_reapers_in_parallel_expire_each_of_250_leases_exactly_once`.*
+- [x] Étant donné un worker qui a pris un job puis s'est arrêté sans rien rendre, quand le bail expire, alors un second worker termine le job (`Succeeded`, 2 tentatives) et le `CompleteJob` tardif du premier est refusé en `FAILED_PRECONDITION`. *Test d'interopérabilité avec le vrai `Forge.Api`. Test `a_job_abandoned_by_a_stopped_worker_is_completed_by_another_once_its_lease_expires` de `forge-worker-sdk/tests/interop.rs`, lancé par le workflow `interop` ; exécuté en local (2026-12-11) contre `Forge.Api` en Development : réussi en ~34 s.*
+- [x] Étant donné PostgreSQL indisponible pendant un passage, quand il redevient disponible, alors le passage suivant expire les baux échus et l'hôte n'a pas redémarré. *`LeaseReaperHostTests.Failed_passes_while_PostgreSQL_is_unavailable_are_logged_and_the_next_pass_expires_the_leases` : `BackgroundService` réel (intervalle 100 ms), base rendue indisponible (`ALLOW_CONNECTIONS false`, connexions terminées) ; passages en échec journalisés en `Error`, puis l'expiration journalisée en `Warning` avec ses champs, tâche toujours active et hôte non arrêté.*
+- [x] Étant donné un worker sans heartbeat depuis plus de `Workers:OfflineAfter`, quand le tracker passe, alors le worker est `Offline` et n'est plus compté dans `onlineWorkers` ; son heartbeat suivant reçoit `NOT_FOUND`. *`WorkerLivenessTests.A_worker_silent_for_longer_than_OfflineAfter_goes_offline_and_must_register_again` (exactement 30 s de silence : encore `Online` ; `LeaseJobs` reçoit aussi `NOT_FOUND` ; le job du worker garde son bail).*
 
 ## Hors périmètre
 
@@ -62,6 +62,15 @@ Reprendre automatiquement les jobs dont le worker a disparu (crash, coupure rés
 - Pas de migration : `lease_expires_at` et l'index partiel existent depuis F005.
 - Tests du cas d'usage avec l'horloge manuelle de `WorkerProtocolHarness` (expirer un bail sans attendre) ; le `BackgroundService` lui-même est testé avec un intervalle court.
 - Docs à mettre à jour : [control-plane.md §5 et §6](../architecture/control-plane.md#6-tâches-de-fond) (le reaper existe), [worker-protocol.md §2.1](../architecture/worker-protocol.md#21-enregistrement-f009) (passage `Offline` par le tracker), [job-lifecycle.md §4](../architecture/job-lifecycle.md#4-panne-dun-worker).
+
+### Réalisation (2026-12-11)
+
+- **Domaine** : `Worker.GoOfflineIfSilent(now, silence)` (`Online`/`Draining` → `Offline` quand `now - last_heartbeat_at > silence`) ; `Job.ExpireLease` inchangé (F004).
+- **Application** : `ReapExpiredLeases` renvoie un `IAsyncEnumerable<ExpiredLease>` (`JobId`, `LeaseId`, `WorkerId`, `Attempt`, `Status`) : chaque lot est rendu dès son commit, pour que les expirations déjà faites soient journalisées même si un lot suivant échoue. L'instant est pris une fois par passage, ce qui borne le passage. La sélection verrouillée et la transition sont dans `IJobQueue.ExpireLeasesAsync` (`PostgresJobQueue`, même schéma que `LeaseAsync`, change tracker vidé après chaque lot). `MarkSilentWorkersOffline` pour le tracker. `LeaseReaperSettings` (section `LeaseReaper`) ; `WorkerSettings.OfflineAfter`, et `WorkerSettings.Problems()` liste toutes les incohérences.
+- **Hôte** : `Forge.Api/BackgroundTasks` : `PeriodicBackgroundTask` (`PeriodicTimer`, premier passage une période après le démarrage, scope DI par passage, échec journalisé en `Error` et jamais propagé), `LeaseReaper` (journalise chaque expiration en `Warning`) et `WorkerLivenessTracker` (période fixe de 15 s, `Information` par worker passé `Offline`). `TimingSettings` lit les sections `Workers` et `LeaseReaper` et fait échouer le démarrage en listant chaque valeur mal formée ou incohérente ; valeurs ajoutées à `appsettings.json`.
+- **Conflit de `row_version`** : les jobs d'un lot étant verrouillés (`FOR UPDATE`) avant leur lecture, le conflit ne peut survenir que du côté de l'opération concurrente (heartbeat, `CompleteJob`, `FailJob`), qui relit le job et constate la perte du bail. Si un lot échoue malgré tout (conflit, transition refusée, base indisponible), il est annulé en entier et le passage s'arrête : ses jobs sont repris au passage suivant.
+- **Journaux** : champs structurés nommés comme dans le reste du Control Plane (`JobId`, `LeaseId`, `WorkerId`, `Attempt`, `Status`).
+- **Tests** : le reaper et le tracker agissent sur tous les jobs et workers d'une base ; les hôtes de test sur la base partagée les retirent donc (`TestBackgroundTasks.Remove`, qui vérifie au passage que `Program.cs` enregistre bien les deux tâches), et leurs tests tournent chacun sur une base PostgreSQL propre, créée puis supprimée sur le même conteneur (`IsolatedDatabase`, `WorkerProtocolHarness.StartIsolatedAsync`). Démarrage : `TimingSettingsStartupTests`. Interopérabilité : nouveau type `interop.recover` dans le catalogue de Development, réservé au test de reprise pour qu'aucun autre worker de test ne prenne son job.
 
 ## Questions / décisions
 

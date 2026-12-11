@@ -120,6 +120,46 @@ public sealed class WorkerTests
     }
 
     [Fact]
+    public void A_worker_silent_for_longer_than_the_limit_goes_offline_once()
+    {
+        var silence = TimeSpan.FromSeconds(30);
+        var worker = Worker.Register("worker-1", [_csv], 1, "", null, _now);
+        worker.RecordHeartbeat(_now.AddSeconds(10));
+
+        Assert.False(worker.GoOfflineIfSilent(_now.AddSeconds(40), silence));
+        Assert.Equal(WorkerStatus.Online, worker.Status);
+
+        Assert.True(worker.GoOfflineIfSilent(_now.AddSeconds(40).AddTicks(1), silence));
+        Assert.Equal(WorkerStatus.Offline, worker.Status);
+        Assert.Equal(_now.AddSeconds(10), worker.LastHeartbeatAt);
+
+        Assert.False(worker.GoOfflineIfSilent(_now.AddMinutes(5), silence));
+        Assert.Equal(WorkerStatus.Offline, worker.Status);
+    }
+
+    [Fact]
+    public void A_silent_worker_registering_again_is_back_online()
+    {
+        var worker = Worker.Register("worker-1", [_csv], 1, "", null, _now);
+        Assert.True(worker.GoOfflineIfSilent(_now.AddMinutes(1), TimeSpan.FromSeconds(30)));
+
+        worker.Reregister([_csv], 1, "", null, _now.AddMinutes(2));
+
+        Assert.Equal(WorkerStatus.Online, worker.Status);
+        Assert.False(worker.GoOfflineIfSilent(_now.AddMinutes(2).AddSeconds(30), TimeSpan.FromSeconds(30)));
+    }
+
+    [Fact]
+    public void GoOfflineIfSilent_guards_its_arguments()
+    {
+        var worker = Worker.Register("worker-1", [_csv], 1, "", null, _now);
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => worker.GoOfflineIfSilent(_now.AddMinutes(1), TimeSpan.Zero));
+        Assert.Throws<ArgumentException>(() => worker.GoOfflineIfSilent(_now.AddMinutes(1).ToOffset(TimeSpan.FromHours(1)), TimeSpan.FromSeconds(30)));
+        Assert.Equal(WorkerStatus.Online, worker.Status);
+    }
+
+    [Fact]
     public void Registration_guards_its_arguments()
     {
         Assert.Throws<ArgumentException>(() => Worker.Register("", [_csv], 1, "", null, _now));

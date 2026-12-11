@@ -1,5 +1,7 @@
 using System.Text.Json.Serialization;
+using Forge.Api;
 using Forge.Api.Artifacts;
+using Forge.Api.BackgroundTasks;
 using Forge.Api.Jobs;
 using Forge.Api.JobTypes;
 using Forge.Api.OpenApi;
@@ -40,12 +42,7 @@ if (artifactLimits.MaxSizeBytes <= 0)
     throw new InvalidOperationException("Artifacts:MaxSizeBytes must be positive.");
 }
 
-var workerSettings = new WorkerSettings
-{
-    LeaseDuration = builder.Configuration.GetValue("Workers:LeaseDuration", WorkerSettings.DefaultLeaseDuration),
-    HeartbeatInterval = builder.Configuration.GetValue("Workers:HeartbeatInterval", WorkerSettings.DefaultHeartbeatInterval),
-};
-workerSettings.Validate();
+var (workerSettings, leaseReaperSettings) = TimingSettings.Read(builder.Configuration);
 
 // The migrations need no job type catalogue.
 if (!migrateOnly)
@@ -63,6 +60,7 @@ if (!string.IsNullOrWhiteSpace(artifactsRoot))
 
 builder.Services.AddSingleton(artifactLimits);
 builder.Services.AddSingleton(workerSettings);
+builder.Services.AddSingleton(leaseReaperSettings);
 builder.Services.AddSingleton<IClock, SystemClock>();
 builder.Services.AddScoped<SubmitJob>();
 builder.Services.AddScoped<GetJob>();
@@ -77,6 +75,12 @@ builder.Services.AddScoped<LeaseJobs>();
 builder.Services.AddScoped<Heartbeat>();
 builder.Services.AddScoped<CompleteJob>();
 builder.Services.AddScoped<FailJob>();
+builder.Services.AddScoped<ReapExpiredLeases>();
+builder.Services.AddScoped<MarkSilentWorkersOffline>();
+
+// Recovery after a worker failure (F016); not started by "migrate".
+builder.Services.AddHostedService<LeaseReaper>();
+builder.Services.AddHostedService<WorkerLivenessTracker>();
 
 builder.Services.AddProblemDetails();
 builder.Services.ConfigureHttpJsonOptions(options =>

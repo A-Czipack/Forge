@@ -74,6 +74,62 @@ internal sealed class PostgresJobQueue(ForgeDbContext db, IClock clock, JobNotif
         return jobs;
     }
 
+    public async Task<IReadOnlyList<ExpiredLease>> ExpireLeasesAsync(DateTimeOffset now, int batchSize, CancellationToken cancellationToken = default)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(batchSize, 1);
+
+        // At PostgreSQL's precision, as the stored times; the same instant for the selection and the domain.
+        now = TruncateToMicroseconds(now);
+
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+
+        // Rows locked by a concurrent reaper or by a concurrent change of the job are skipped: a lease is expired once,
+        // and a concurrent heartbeat or outcome blocked by these locks conflicts on row_version, then reads the new state.
+        // Served by the partial index ix_jobs_running_lease_expires_at.
+        var ids = await db.Database.SqlQuery<Guid>(
+            $"""
+            SELECT id AS "Value"
+            FROM jobs
+            WHERE status = 'Running'
+              AND lease_expires_at <= {now}
+            ORDER BY lease_expires_at, id
+            LIMIT {batchSize}
+            FOR UPDATE SKIP LOCKED
+            """)
+            .ToListAsync(cancellationToken);
+        if (ids.Count == 0)
+        {
+            return [];
+        }
+
+        JobId[] lockedIds = [.. ids.Select(id => new JobId(id))];
+        var loaded = await db.Jobs
+            .Where(job => lockedIds.Contains(job.Id))
+            .ToDictionaryAsync(job => job.Id.Value, cancellationToken);
+
+        var expired = new List<ExpiredLease>(ids.Count);
+        foreach (var job in ids.Select(id => loaded[id]))
+        {
+            var lease = job.CurrentLease!;
+            var attempt = job.AttemptCount;
+            var result = job.ExpireLease(now);
+            if (!result.IsSuccess)
+            {
+                // Locked while Running with an expired lease, the job cannot have changed: a failure here is a bug.
+                throw new InvalidOperationException($"The lease of job {job.Id} could not be expired: {result.Error!.Message}");
+            }
+
+            expired.Add(new ExpiredLease(job.Id, lease.Id, lease.WorkerId, attempt, job.Status));
+        }
+
+        await db.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+
+        // A pass may chain many batches on the same context: keep only the current one tracked.
+        db.ChangeTracker.Clear();
+        return expired;
+    }
+
     public Task<IJobQueueWatch> WatchAsync(IReadOnlyCollection<JobType> jobTypes, CancellationToken cancellationToken = default) =>
         listener.WatchAsync(jobTypes, cancellationToken);
 

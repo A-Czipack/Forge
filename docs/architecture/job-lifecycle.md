@@ -83,11 +83,13 @@ sequenceDiagram
 
     W->>CP: LeaseJobs → bail L1 (expire T+30s)
     Note over W: crash
-    R->>R: scan périodique : L1 expiré
-    R->>CP: tentative 1 = LeaseExpired ; job → Queued (backoff)
-    W2->>CP: LeaseJobs → bail L2
-    Note over W: si W revient et envoie CompleteJob(L1) → rejeté (fencing)
+    R->>R: passage toutes les 5 s : L1 échu (now >= lease_expires_at)
+    R->>CP: tentative 1 = LeaseExpired ; job → Queued (available_at = now)
+    W2->>CP: LeaseJobs (re-scan ≤ 1 s) → bail L2, tentative 2
+    Note over W: si W revient : CompleteJob(L1) / FailJob(L1) → FAILED_PRECONDITION, Heartbeat → L1 dans lost (fencing)
 ```
+
+Depuis F016, le `LeaseReaper` ([control-plane.md §6](control-plane.md#6-tâches-de-fond)) conclut la tentative dont le bail est échu par l'issue `LeaseExpired` (erreur `LeaseExpired`, qui devient la dernière erreur du job), puis le job passe `Cancelled` si une annulation a été demandée, sinon `Queued` s'il reste des tentatives (remise en file immédiate ; backoff en F017), sinon `Failed`. Un job est repris au plus `lease_duration` + 5 s + 1 s après le dernier heartbeat de son worker. Le `WorkerLivenessTracker` passe en parallèle le worker silencieux `Offline` après 30 s sans heartbeat ; c'est informationnel, les baux font foi.
 
 ## 5. Annulation
 

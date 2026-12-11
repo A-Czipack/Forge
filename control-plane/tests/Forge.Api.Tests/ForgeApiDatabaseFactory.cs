@@ -1,6 +1,7 @@
 using Forge.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
 using Testcontainers.PostgreSql;
 
 [assembly: AssemblyFixture(typeof(Forge.Api.Tests.ForgeApiDatabaseFactory))]
@@ -43,6 +44,7 @@ public sealed class ForgeApiDatabaseFactory : WebApplicationFactory<Program>, IA
         builder.UseSetting("ConnectionStrings:Forge", ConnectionString);
         builder.UseSetting("Artifacts:RootPath", ArtifactsRoot);
         TestJobTypes.Configure(builder);
+        builder.ConfigureTestServices(TestBackgroundTasks.Remove);
 
         // Keep the test output readable: no log of every SQL command.
         builder.UseSetting("Logging:LogLevel:Default", "Warning");

@@ -1,0 +1,44 @@
+using System.Runtime.CompilerServices;
+using Forge.Domain.Jobs;
+
+namespace Forge.Application.Jobs;
+
+/// <summary>A lease expired by the reaper: the attempt it covered ended <see cref="AttemptOutcome.LeaseExpired"/>.</summary>
+/// <param name="JobId">The job of the attempt.</param>
+/// <param name="LeaseId">The expired lease.</param>
+/// <param name="WorkerId">The worker that held the lease.</param>
+/// <param name="Attempt">Number of the attempt.</param>
+/// <param name="Status">Status of the job afterwards: Queued, Failed or Cancelled.</param>
+public sealed record ExpiredLease(JobId JobId, LeaseId LeaseId, string WorkerId, int Attempt, JobStatus Status);
+
+/// <summary>
+/// Use case: one pass of the lease reaper (F016). Ends the running attempts whose lease is expired at the time of the pass,
+/// the longest expired first, in batches of <see cref="LeaseReaperSettings.BatchSize"/> jobs, one transaction each, as long
+/// as a batch is full. Each job becomes Cancelled if a cancellation was requested, otherwise Queued (available at once)
+/// while attempts remain, otherwise Failed. Safe to run on several instances at once: a lease is expired once.
+/// </summary>
+public sealed class ReapExpiredLeases(IJobQueue queue, IClock clock, LeaseReaperSettings settings)
+{
+    /// <summary>
+    /// Runs the pass; yields each expired lease once its batch is committed, so that the expirations of the batches already
+    /// done are known even when a later batch fails.
+    /// </summary>
+    public async IAsyncEnumerable<ExpiredLease> ExecuteAsync([EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        // One time for the whole pass: leases expiring meanwhile wait for the next pass, and the pass ends.
+        var now = clock.UtcNow;
+        while (true)
+        {
+            var expired = await queue.ExpireLeasesAsync(now, settings.BatchSize, cancellationToken);
+            foreach (var lease in expired)
+            {
+                yield return lease;
+            }
+
+            if (expired.Count < settings.BatchSize)
+            {
+                yield break;
+            }
+        }
+    }
+}

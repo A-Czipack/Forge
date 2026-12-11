@@ -1,5 +1,6 @@
 //! The SDK against a running `Forge.Api` (F012): artifacts, a job executed from submission to
-//! result, a fatal failure, and deregistration.
+//! result, a fatal failure, and deregistration; a job abandoned by a stopped worker completed by
+//! another once its lease expires (F016).
 //!
 //! Ignored by default. To run it, start PostgreSQL and `Forge.Api`, then:
 //! `FORGE_CONTROL_PLANE_URL=https://localhost:7080 FORGE_CONTROL_PLANE_CA_CERT=<dev cert PEM>
@@ -10,6 +11,8 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::anyhow;
+use forge_proto::forge::v1::worker_service_client::WorkerServiceClient;
+use forge_proto::forge::v1::{CompleteJobRequest, LeaseJobsRequest, RegisterWorkerRequest};
 use forge_worker_sdk::{
     ArtifactClient, JobContext, JobError, JobHandler, WorkerBuilder, WorkerConfig, async_trait,
 };
@@ -19,6 +22,8 @@ use rustls::pki_types::pem::PemObject;
 use serde_json::{Value, json};
 use tokio::io::AsyncReadExt;
 use tokio::time::Instant;
+use tonic::Code;
+use tonic::transport::{Certificate, Channel, ClientTlsConfig, Endpoint};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -105,6 +110,101 @@ async fn runs_a_job_from_submission_to_result() -> TestResult {
     Ok(())
 }
 
+/// A worker takes a job, then stops without reporting anything (crash): once its lease has expired,
+/// the reaper of the Control Plane queues the job again and another worker completes it as attempt 2.
+/// The late report of the first worker is refused. Lasts about a lease (30 s by default) plus a pass
+/// of the reaper.
+#[tokio::test]
+#[ignore = "needs a running Forge.Api and FORGE_CONTROL_PLANE_URL; run with --ignored"]
+async fn a_job_abandoned_by_a_stopped_worker_is_completed_by_another_once_its_lease_expires()
+-> TestResult {
+    let config =
+        WorkerConfig::from_env()?.with_worker_id(format!("sdk-interop-taker-{}", unique()?))?;
+    let rest = Rest::new(&config)?;
+
+    // A job type of the catalogue of the Development environment, submitted only by this test.
+    let job_type = "interop.recover";
+    let job_id = rest.submit(job_type, json!({ "n": 7 })).await?;
+
+    // The first worker speaks the protocol by hand, so that it can stop without a word.
+    let gone = format!("sdk-interop-gone-{}", unique()?);
+    let mut client = WorkerServiceClient::new(connect(&config).await?);
+    let registration = client
+        .register_worker(RegisterWorkerRequest {
+            worker_id: gone.clone(),
+            job_types: vec![job_type.to_owned()],
+            max_concurrency: 100,
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+            labels: Default::default(),
+        })
+        .await?
+        .into_inner();
+    let lease = registration
+        .lease_duration
+        .ok_or("lease_duration is missing")?;
+    let lease_duration = Duration::from_secs(u64::try_from(lease.seconds)?);
+
+    // Jobs left by an interrupted run may come with it: they are abandoned as well.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let abandoned = loop {
+        let leased = client
+            .lease_jobs(LeaseJobsRequest {
+                worker_id: gone.clone(),
+                max_jobs: 100,
+                wait_timeout: Some(prost_types::Duration {
+                    seconds: 5,
+                    nanos: 0,
+                }),
+            })
+            .await?
+            .into_inner();
+        if let Some(job) = leased.jobs.into_iter().find(|job| job.job_id == job_id) {
+            break job;
+        }
+        if Instant::now() > deadline {
+            return Err(format!("job {job_id} was not leased to {gone}").into());
+        }
+    };
+    assert_eq!(abandoned.attempt, 1);
+
+    // The second worker, run by the SDK, waits for jobs meanwhile.
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let worker = tokio::spawn(
+        WorkerBuilder::new(config.clone())
+            .version(env!("CARGO_PKG_VERSION"))
+            .handler(Echo { job_type })
+            .run_until(async move {
+                let _ = stopped.await;
+            }),
+    );
+
+    let job = rest
+        .wait_terminal_within(&job_id, lease_duration + Duration::from_secs(30))
+        .await?;
+    let _ = stop.send(());
+    worker.await??;
+
+    assert_eq!(job["status"], "Succeeded", "{job}");
+    assert_eq!(job["attemptCount"], 2, "{job}");
+    assert_eq!(job["result"], json!({ "echo": { "n": 7 }, "attempt": 2 }));
+    assert_eq!(job["attempts"][0]["workerId"], gone.as_str());
+    assert_eq!(job["attempts"][0]["outcome"], "LeaseExpired");
+    assert_eq!(job["attempts"][0]["error"]["code"], "LeaseExpired");
+    assert_eq!(job["attempts"][1]["workerId"], config.worker_id());
+    assert_eq!(job["attempts"][1]["outcome"], "Succeeded");
+
+    // The first worker comes back too late: its lease is no longer valid.
+    let status = client
+        .complete_job(CompleteJobRequest {
+            lease_id: abandoned.lease_id,
+            result: None,
+        })
+        .await
+        .expect_err("a report under an expired lease must be refused");
+    assert_eq!(status.code(), Code::FailedPrecondition, "{status:?}");
+    Ok(())
+}
+
 fn unique() -> TestResult<String> {
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     Ok(format!("{}x{nanos}", std::process::id()))
@@ -165,16 +265,36 @@ impl Rest {
     }
 
     async fn wait_terminal(&self, job_id: &str) -> TestResult<Value> {
-        let deadline = Instant::now() + Duration::from_secs(30);
+        self.wait_terminal_within(job_id, Duration::from_secs(30))
+            .await
+    }
+
+    async fn wait_terminal_within(&self, job_id: &str, patience: Duration) -> TestResult<Value> {
+        let deadline = Instant::now() + patience;
         loop {
             let job = self.get(&format!("/api/v1/jobs/{job_id}")).await?;
             if matches!(job["status"].as_str(), Some("Succeeded" | "Failed")) {
                 return Ok(job);
             }
             if Instant::now() > deadline {
-                return Err(format!("job {job_id} still {} after 30 s", job["status"]).into());
+                return Err(
+                    format!("job {job_id} still {} after {patience:?}", job["status"]).into(),
+                );
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }
+}
+
+/// Opens a TLS channel to the Control Plane, trusting the same certificates as the worker.
+async fn connect(config: &WorkerConfig) -> TestResult<Channel> {
+    let mut tls = ClientTlsConfig::new().with_native_roots();
+    if let Some(pem) = config.ca_certificate_pem() {
+        tls = tls.ca_certificate(Certificate::from_pem(pem));
+    }
+    let channel = Endpoint::from_shared(config.control_plane_url().to_owned())?
+        .tls_config(tls)?
+        .connect()
+        .await?;
+    Ok(channel)
 }

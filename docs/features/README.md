@@ -44,7 +44,7 @@ Lot validé par l'utilisateur le 2026-12-11 : toutes les propositions des *Quest
 
 | ID | Feature | Statut | Dépend de |
 |---|---|---|---|
-| [F016](F016-reaper-expiration-baux.md) | Reaper : expiration des baux et reprise des jobs | Validée | F011 |
+| [F016](F016-reaper-expiration-baux.md) | Reaper : expiration des baux et reprise des jobs | Terminée | F011 |
 | [F017](F017-retry-backoff-exponentiel.md) | Politique de retry avec backoff exponentiel | Validée | F016 |
 | [F018](F018-dead-letter-relance-manuelle.md) | Dead letter et relance manuelle d'un job `Failed` | Validée | F006, F007, F017 |
 | [F019](F019-annulation-job.md) | Annulation de job (file et en cours) | Validée | F012, F016 |

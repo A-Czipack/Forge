@@ -97,7 +97,7 @@ Content-Type: application/json
 
 Défini dans `contracts/proto/forge/v1/worker.proto` ; voir [worker-protocol.md](worker-protocol.md). Implémenté par `WorkerGrpcService` : `RegisterWorker` et `DeregisterWorker` depuis F009, `LeaseJobs` depuis F010, `Heartbeat`, `CompleteJob` et `FailJob` depuis F011, chacun par le cas d'usage du même nom.
 
-- Durées renvoyées à l'enregistrement : section `Workers`, `LeaseDuration` (défaut 30 s) et `HeartbeatInterval` (défaut 10 s), au format `hh:mm:ss` ; le démarrage échoue si une durée n'est pas positive ou si le heartbeat n'est pas plus court que le bail.
+- Durées renvoyées à l'enregistrement : section `Workers`, `LeaseDuration` (défaut 30 s) et `HeartbeatInterval` (défaut 10 s), au format `hh:mm:ss`. La même section porte `OfflineAfter` (défaut 30 s, F016, voir §6). Le démarrage échoue, en listant chaque valeur invalide (sections `Workers` et `LeaseReaper` ensemble, `TimingSettings`), si une durée est mal formée ou n'est pas positive, si le heartbeat n'est pas plus court que le bail ou si `OfflineAfter` n'est pas plus long que le heartbeat.
 - Enregistrements concurrents d'un même `worker_id` inconnu : la clé primaire n'en laisse passer qu'une insertion, les autres sont rejouées en réenregistrement. Pas de concurrence optimiste sur `workers` : le dernier enregistrement gagne.
 - `Heartbeat`, `CompleteJob` et `FailJob` (F011) retrouvent le job par sa tentative (`job_attempts.lease_id`, clé primaire), puis appliquent la transition du domaine (`ExtendLease`, `Complete`, `Fail`), qui porte le fencing et l'idempotence. Un conflit de concurrence optimiste (par exemple un heartbeat pendant la fin d'un de ses jobs) est repris depuis une nouvelle lecture, jusqu'à 5 essais (`OptimisticConcurrency`).
 
@@ -117,17 +117,23 @@ Cas d'usage `LeaseJobs` (F010), derrière le port `IJobQueue` (`Forge.Applicatio
 - Pour éviter le polling de la base, chaque insertion émet `NOTIFY forge_jobs, '<job_type>'` (émis par `ForgeDbContext` dans la transaction de l'insertion, donc délivré après le commit, depuis F006).
 - **Une seule connexion d'écoute par instance** : `JobNotificationListener` (singleton) tient une connexion dédiée hors pool (`Pooling=false`, `application_name = forge-job-listener`, keepalive 15 s), ouverte au premier appel en attente, et réveille en mémoire les appels en attente sur le type notifié. Une connexion du pool ne convient pas : rendue au pool, elle garderait son `LISTEN` et mettrait les notifications en tampon pour son prochain utilisateur. Connexion perdue : nouvelle tentative après 1 s, délai doublé jusqu'à 30 s ; à la reconnexion, tous les appels en attente sont réveillés (des notifications ont pu être perdues).
 - Un appel en attente ne retient **aucune connexion PostgreSQL** : il s'abonne avant de chercher des jobs (aucune notification n'est manquée entre la recherche et l'attente), puis alterne recherche et attente du signal, au plus 1 s (`LeaseJobs.RescanInterval`) : ce re-scan couvre les notifications perdues et les jobs différés. L'annulation de l'appel (deadline gRPC, coupure) met fin à l'attente aussitôt.
-- Des jobs pris juste avant l'annulation d'un appel restent `Running` sans worker : ils sont repris à l'expiration du bail (F016).
+- Des jobs pris juste avant l'annulation d'un appel restent `Running` sans worker : ils sont repris à l'expiration du bail par le `LeaseReaper` (F016, §6).
 
 ## 6. Tâches de fond
 
-| Tâche | Fréquence | Rôle |
-|---|---|---|
-| `LeaseReaper` | 5 s | Baux expirés → tentative `LeaseExpired`, job remis en file ou terminé. |
-| `TimeoutEnforcer` | 5 s | Jobs `Running` au-delà de leur timeout → annulation puis échec `Timeout`. |
-| `WorkerLivenessTracker` | 15 s | Marque `Offline` les workers sans heartbeat. Informationnel (les baux font foi). |
+| Tâche | Fréquence | Rôle | Depuis |
+|---|---|---|---|
+| `LeaseReaper` | `LeaseReaper:Interval` (5 s) | Baux expirés → tentative `LeaseExpired`, job remis en file ou terminé. | F016 |
+| `TimeoutEnforcer` | 5 s | Jobs `Running` au-delà de leur timeout → annulation puis échec `Timeout`. | F020 |
+| `WorkerLivenessTracker` | 15 s | Marque `Offline` les workers sans heartbeat depuis plus de `Workers:OfflineAfter` (30 s). Informationnel (les baux font foi). | F016 |
 
-Exécutables sur plusieurs instances simultanément : les mises à jour sont conditionnelles (`WHERE status = 'Running' AND lease_expires_at < now()`) et donc sûres en concurrence.
+Chaque tâche est un `BackgroundService` de `Forge.Api` (`BackgroundTasks/`, base `PeriodicBackgroundTask`) qui lance un passage par période, la première fois une période après le démarrage, dans un scope DI propre, en appelant un cas d'usage de `Forge.Application`. Un passage en échec (PostgreSQL indisponible…) est journalisé en `Error` et le suivant a lieu normalement : une tâche de fond n'arrête jamais l'hôte. La commande `migrate` ne les démarre pas.
+
+**`LeaseReaper` (F016).** Cas d'usage `ReapExpiredLeases`, derrière `IJobQueue.ExpireLeasesAsync` (`PostgresJobQueue`). Un passage prend l'instant courant une fois (horloge injectée) et traite les jobs `Running` dont le bail est échu à cet instant (`lease_expires_at <= now`, même règle que le fencing), du plus anciennement échu au plus récent, par lots de `LeaseReaper:BatchSize` (100) ; il enchaîne les lots tant qu'un lot est plein. Un lot est une transaction : `SELECT id … ORDER BY lease_expires_at, id LIMIT @batch FOR UPDATE SKIP LOCKED` (index partiel `ix_jobs_running_lease_expires_at`), chargement EF Core avec les tentatives, `Job.ExpireLease(now)`, `SaveChanges`, commit. Chaque expiration est journalisée en `Warning` (`JobId`, `LeaseId`, `WorkerId`, `Attempt`, `Status`). Le job remis en file (`available_at` = instant du passage, backoff en F017) est repris au plus tard au re-scan suivant de `LeaseJobs` (§5), sans `NOTIFY` : un job est donc repris au plus `lease_duration` + `Interval` + 1 s après le dernier heartbeat de son worker.
+
+Concurrence : plusieurs instances peuvent faire tourner le reaper en même temps ; les lignes verrouillées par l'une sont sautées par l'autre, chaque bail n'est expiré qu'une fois. Un heartbeat, un `CompleteJob` ou un `FailJob` concurrent sur un job verrouillé attend le commit, échoue sur `row_version` puis relit le job (`OptimisticConcurrency`) : bail perdu, `FAILED_PRECONDITION`. Le verrou rend ce conflit impossible côté reaper ; si un lot échoue malgré tout, il est annulé en entier et ses jobs sont repris au passage suivant.
+
+**`WorkerLivenessTracker` (F016).** Cas d'usage `MarkSilentWorkersOffline` : les workers `Online` ou `Draining` dont `last_heartbeat_at` est antérieur à `now - Workers:OfflineAfter` passent `Offline` par le domaine (`Worker.GoOfflineIfSilent`), journalisé en `Information`. Leurs jobs ne sont pas touchés. Un tel worker qui rappelle reçoit `NOT_FOUND` et se réenregistre ; `GET /workers` et `onlineWorkers` de `GET /job-types` ne le comptent plus. La table `workers` n'a pas de concurrence optimiste : un worker qui se réenregistre pendant l'enregistrement d'un passage peut repasser `Offline` aussitôt ; son appel suivant reçoit `NOT_FOUND` et il se réenregistre encore.
 
 ## 7. Configuration des types de job
 
