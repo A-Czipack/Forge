@@ -36,7 +36,7 @@ Décision utilisateur : **le MVP ne livre que le worker CSV** (`csv.transform`).
 | [F012](F012-sdk-worker-rust.md) | SDK worker Rust | Terminée | F002, F011 |
 | [F013](F013-worker-csv-transform.md) | Worker CSV : `csv.transform` | Terminée | F008, F012 |
 | [F014](F014-catalogue-job-types.md) | Catalogue des types de job | Terminée | F006 |
-| [F015](F015-test-bout-en-bout-mvp.md) | Test bout en bout du MVP | En cours | F013, F014 |
+| [F015](F015-test-bout-en-bout-mvp.md) | Test bout en bout du MVP | Terminée | F013, F014 |
 
 ## Lot 2 — Fiabilité
 

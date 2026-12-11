@@ -1,6 +1,6 @@
 # F015 — Test bout en bout du MVP
 
-- **Statut** : En cours
+- **Statut** : Terminée
 - **Lot** : 1 — MVP
 - **Dépend de** : F013, F014
 - **ADR liées** : —
@@ -25,7 +25,7 @@ Un scénario manuel équivalent (commandes PowerShell / `curl`) est documenté d
 
 ## Critères d'acceptation
 
-- [ ] Le test passe en CI de façon stable (10 exécutions consécutives sans échec). *En local (2026-12-11) : 10 exécutions consécutives réussies (~20 s chacune, images en cache), chacune sur un environnement neuf. Reste la preuve en CI : lancement du workflow `e2e` avec `repeat` = 10.*
+- [x] Le test passe en CI de façon stable (10 exécutions consécutives sans échec). *En local (2026-12-11) : 10 exécutions consécutives réussies (~20 s chacune, images en cache), chacune sur un environnement neuf. En CI : lancement du workflow `e2e` avec `repeat` = 10 réussi, confirmé par l'utilisateur le 2026-12-11.*
 - [x] Le scénario manuel du README fonctionne sur un poste neuf avec Docker. *Exécuté tel quel (2026-12-11) sous Windows PowerShell 5.1 avec le `curl.exe` de Windows et Docker seulement (aucun outil .NET ni Rust), sur un environnement neuf (images construites, volumes vides ; projet compose et port distincts pour ne pas toucher l'environnement local existant) : 20 jobs `Succeeded` répartis 9/11 sur les deux workers, sortie téléchargée identique à l'attendu, job invalide `Failed` avec `attemptCount` 1 sur 3 et `invalid_payload`. Limite : poste de développement et non machine vierge.*
 
 ## Hors périmètre
