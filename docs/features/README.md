@@ -1,13 +1,13 @@
 # Backlog des features
 
-> **Statut du backlog : lots 0 et 1 validés par l'utilisateur le 2026-12-09.** Les lots suivants restent à valider au moment de leur planification (voir `AGENTS.md` §3).
+> **Statut du backlog : lots 0 et 1 validés par l'utilisateur le 2026-12-09 ; lot 2 validé le 2026-12-11.** Les lots suivants restent à valider au moment de leur planification (voir `AGENTS.md` §3).
 
 ## Règles
 
 - Une fiche par feature : `FXXX-titre-court.md`, à partir de [template.md](template.md).
 - Statuts : `Proposée` → `Validée` → `En cours` → `Terminée` (ou `Abandonnée`).
 - **Une seule feature `En cours` à la fois**, dans l'ordre ci-dessous sauf décision explicite.
-- Les fiches des lots 2 et suivants sont rédigées au moment où leur lot est planifié ; seule une ligne de description existe d'ici là.
+- Les fiches des lots 3 et suivants sont rédigées au moment où leur lot est planifié ; seule une ligne de description existe d'ici là.
 
 ## Périmètre du MVP
 
@@ -40,15 +40,17 @@ Décision utilisateur : **le MVP ne livre que le worker CSV** (`csv.transform`).
 
 ## Lot 2 — Fiabilité
 
-| ID | Feature | Statut |
-|---|---|---|
-| F016 | Reaper : expiration des baux et reprise des jobs | Proposée |
-| F017 | Politique de retry avec backoff exponentiel | Proposée |
-| F018 | Dead letter et relance manuelle d'un job `Failed` | Proposée |
-| F019 | Annulation de job (file et en cours) | Proposée |
-| F020 | Timeout d'exécution par type et par job | Proposée |
-| F021 | Progression d'un job (pourcentage, message) | Proposée |
-| F022 | Arrêt gracieux et drain des workers | Proposée |
+Lot validé par l'utilisateur le 2026-12-11 : toutes les propositions des *Questions / décisions* des fiches sont retenues.
+
+| ID | Feature | Statut | Dépend de |
+|---|---|---|---|
+| [F016](F016-reaper-expiration-baux.md) | Reaper : expiration des baux et reprise des jobs | Validée | F011 |
+| [F017](F017-retry-backoff-exponentiel.md) | Politique de retry avec backoff exponentiel | Validée | F016 |
+| [F018](F018-dead-letter-relance-manuelle.md) | Dead letter et relance manuelle d'un job `Failed` | Validée | F006, F007, F017 |
+| [F019](F019-annulation-job.md) | Annulation de job (file et en cours) | Validée | F012, F016 |
+| [F020](F020-timeout-execution.md) | Timeout d'exécution par type et par job | Validée | F016, F017 |
+| [F021](F021-progression-job.md) | Progression d'un job (pourcentage, message) | Validée | F011, F012 |
+| [F022](F022-arret-gracieux-drain-workers.md) | Arrêt gracieux et drain des workers | Validée | F012, F016, F017 |
 
 ## Lot 3 — Sécurité et exploitation
 
